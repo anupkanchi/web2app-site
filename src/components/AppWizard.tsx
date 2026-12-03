@@ -177,12 +177,22 @@ export const AppWizard: React.FC<AppWizardProps> = ({
       },
       androidConfig: {
         ...prev.androidConfig!,
-        packageName: (prev.androidConfig?.packageName === 'com.example.app' || prev.androidConfig?.packageName?.startsWith('com.company.')) && clean ? `com.company.${clean}` : prev.androidConfig!.packageName,
+        packageName:
+          !prev.id &&
+          (prev.androidConfig?.packageName === 'com.example.app' || prev.androidConfig?.packageName?.startsWith('com.company.')) &&
+          clean
+            ? `com.company.${clean}`
+            : prev.androidConfig!.packageName,
       },
       iosConfig: {
         ...prev.iosConfig!,
         appName: name,
-        bundleId: (prev.iosConfig?.bundleId === 'com.example.app' || prev.iosConfig?.bundleId?.startsWith('com.company.')) && clean ? `com.company.${clean}` : prev.iosConfig!.bundleId,
+        bundleId:
+          !prev.id &&
+          (prev.iosConfig?.bundleId === 'com.example.app' || prev.iosConfig?.bundleId?.startsWith('com.company.')) &&
+          clean
+            ? `com.company.${clean}`
+            : prev.iosConfig!.bundleId,
       },
     }));
   };
@@ -264,7 +274,9 @@ export const AppWizard: React.FC<AppWizardProps> = ({
         androidConfig: {
           ...prev.androidConfig!,
           packageName:
-            (prev.androidConfig?.packageName === 'com.example.app' || prev.androidConfig?.packageName?.startsWith('com.company.')) && cleanToken
+            !prev.id &&
+            (prev.androidConfig?.packageName === 'com.example.app' || prev.androidConfig?.packageName?.startsWith('com.company.')) &&
+            cleanToken
               ? `com.company.${cleanToken}`
               : prev.androidConfig!.packageName,
           allowedDomains: domain && !prev.androidConfig?.allowedDomains?.includes(domain)
@@ -275,7 +287,9 @@ export const AppWizard: React.FC<AppWizardProps> = ({
           ...prev.iosConfig!,
           appName: newAppName || prev.iosConfig!.appName,
           bundleId:
-            (prev.iosConfig?.bundleId === 'com.example.app' || prev.iosConfig?.bundleId?.startsWith('com.company.')) && cleanToken
+            !prev.id &&
+            (prev.iosConfig?.bundleId === 'com.example.app' || prev.iosConfig?.bundleId?.startsWith('com.company.')) &&
+            cleanToken
               ? `com.company.${cleanToken}`
               : prev.iosConfig!.bundleId,
           allowedDomains: domain && !prev.iosConfig?.allowedDomains?.includes(domain)

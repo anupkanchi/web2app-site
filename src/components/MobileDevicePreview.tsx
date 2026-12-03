@@ -78,11 +78,24 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
   const [qrCopied, setQrCopied] = useState(false);
   const [downloadingApk, setDownloadingApk] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [viewport, setViewport] = useState<{ width: number; height: number }>(() =>
+    typeof window !== 'undefined'
+      ? { width: window.innerWidth, height: window.innerHeight }
+      : { width: 1280, height: 800 }
+  );
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
     setShowQrPanel(defaultShowQr);
   }, [defaultShowQr]);
+
+  useEffect(() => {
+    const onResize = () => {
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const formattedUrl = url
     ? /^https?:\/\//i.test(url)
@@ -219,6 +232,12 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
   // Dimensions based on device and orientation
   const phoneWidth = isLandscape ? 740 : 380;
   const phoneHeight = isLandscape ? 380 : 760;
+
+  // Responsive auto-fit scale so device screen never clips off smaller viewports
+  const availWidth = Math.max(240, viewport.width - (isFullscreen ? 48 : 64));
+  const availHeight = Math.max(360, viewport.height - (isFullscreen ? 140 : 210));
+  const autoFitScale = Math.min(1, availWidth / phoneWidth, availHeight / phoneHeight);
+  const effectiveScale = Math.max(0.45, Math.min(1.25, autoFitScale * (zoom / 100)));
 
   const content = (
     <div className={`flex flex-col items-center ${isFullscreen ? 'h-full justify-center p-4' : ''}`}>
@@ -535,22 +554,33 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
 
       {/* Realistic Device Frame */}
       <div
-        className="transition-transform duration-200 origin-top flex items-center justify-center"
-        style={{ transform: `scale(${zoom / 100})` }}
+        className="flex items-start justify-center overflow-visible"
+        style={{
+          width: `${Math.round(phoneWidth * effectiveScale)}px`,
+          height: `${Math.round(phoneHeight * effectiveScale)}px`,
+        }}
       >
         <div
-          className={`relative rounded-[46px] p-3 shadow-2xl transition-all duration-300 ${
-            deviceType === 'iphone'
-              ? 'bg-slate-900 ring-1 ring-slate-700 shadow-slate-950/50'
-              : 'bg-zinc-800 ring-1 ring-zinc-700 shadow-zinc-950/50'
-          }`}
+          className="transition-transform duration-200 origin-top-left flex items-center justify-center"
           style={{
             width: `${phoneWidth}px`,
             height: `${phoneHeight}px`,
+            transform: `scale(${effectiveScale})`,
           }}
         >
-          {/* Inner Screen Container */}
-          <div className="relative w-full h-full bg-white dark:bg-slate-950 rounded-[36px] overflow-hidden flex flex-col select-none">
+          <div
+            className={`relative rounded-[46px] p-3 shadow-2xl transition-all duration-300 ${
+              deviceType === 'iphone'
+                ? 'bg-slate-900 ring-1 ring-slate-700 shadow-slate-950/50'
+                : 'bg-zinc-800 ring-1 ring-zinc-700 shadow-zinc-950/50'
+            }`}
+            style={{
+              width: `${phoneWidth}px`,
+              height: `${phoneHeight}px`,
+            }}
+          >
+            {/* Inner Screen Container */}
+            <div className="relative w-full h-full bg-white dark:bg-slate-950 rounded-[36px] overflow-hidden flex flex-col select-none">
             {/* Top Status Bar */}
             <div className="relative z-30 h-10 px-6 flex items-center justify-between text-xs font-semibold tracking-tight text-slate-800 dark:text-white bg-white/80 dark:bg-slate-950/80 backdrop-blur-xs">
               <span>9:41</span>
@@ -621,7 +651,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
                   onLoad={() => setIframeLoading(false)}
                   onError={() => setIframeLoading(false)}
                   title={`${appName} Mobile Preview`}
-                  className="w-full h-full border-0"
+                  className="w-full h-full border-0 bg-white block"
                   sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals"
                   referrerPolicy="no-referrer"
                 />
@@ -714,6 +744,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
           </div>
         </div>
       </div>
+    </div>
 
       {/* Mandatory Technical Disclaimer */}
       <div className="w-full max-w-md mt-4 text-center">

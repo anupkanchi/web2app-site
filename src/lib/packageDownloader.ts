@@ -386,6 +386,7 @@ export function getProjectDownloadUrl(
   format: 'apk' | 'aab' | 'ios' | 'source_zip' | 'zip'
 ): string {
   const version = project.androidConfig?.versionName || project.iosConfig?.version || '1.0.0';
+  const versionCode = project.androidConfig?.versionCode || project.iosConfig?.buildNumber || 1;
   const pkg = project.androidConfig?.packageName || project.iosConfig?.bundleId || 'com.web2app.app';
   const websiteUrl = project.websiteUrl || 'https://web2app.site';
   const minSdk = project.androidConfig?.minSdk || 24;
@@ -394,7 +395,7 @@ export function getProjectDownloadUrl(
   const splashBg = project.splashScreen?.bgColor || '#4F46E5';
   const id = project.id || 'draft';
 
-  return `/api/projects/${id}/download/${format}?appName=${encodeURIComponent(project.appName || 'app')}&websiteUrl=${encodeURIComponent(websiteUrl)}&version=${encodeURIComponent(version)}&pkg=${encodeURIComponent(pkg)}&minSdk=${minSdk}&targetSdk=${targetSdk}&orientation=${encodeURIComponent(orientation)}&splashBg=${encodeURIComponent(splashBg)}`;
+  return `/api/projects/${id}/download/${format}?appName=${encodeURIComponent(project.appName || 'app')}&websiteUrl=${encodeURIComponent(websiteUrl)}&version=${encodeURIComponent(version)}&versionCode=${versionCode}&pkg=${encodeURIComponent(pkg)}&minSdk=${minSdk}&targetSdk=${targetSdk}&orientation=${encodeURIComponent(orientation)}&splashBg=${encodeURIComponent(splashBg)}`;
 }
 
 /**
@@ -411,6 +412,7 @@ export function getShareableAppDownloadUrl(
       : 'https://www.web2app.site';
 
   const version = project.androidConfig?.versionName || project.iosConfig?.version || '1.0.0';
+  const versionCode = project.androidConfig?.versionCode || project.iosConfig?.buildNumber || 1;
   const pkg = project.androidConfig?.packageName || project.iosConfig?.bundleId || sanitizePackageNameFromUrl(project.websiteUrl);
   const websiteUrl = /^https?:\/\//i.test(project.websiteUrl || '')
     ? project.websiteUrl
@@ -426,6 +428,7 @@ export function getShareableAppDownloadUrl(
     websiteUrl,
     pkg,
     version,
+    versionCode: String(versionCode),
     minSdk: String(minSdk),
     targetSdk: String(targetSdk),
     orientation,

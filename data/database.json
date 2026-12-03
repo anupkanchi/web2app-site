@@ -111,6 +111,19 @@
         "avatarUrl": "https://api.dicebear.com/7.x/initials/svg?seed=Test%20Developer",
         "createdAt": "2026-09-19T10:46:25.257Z",
         "lastLogin": "2026-09-19T10:46:55.196Z"
+      },
+      {
+        "id": "usr_1796309651519_eqq12y",
+        "name": "Test User",
+        "email": "verify_1796309651444@example.com",
+        "role": "user",
+        "plan": "free",
+        "status": "pending",
+        "twoFactorEnabled": false,
+        "emailVerified": false,
+        "avatarUrl": "https://api.dicebear.com/7.x/initials/svg?seed=Test%20User",
+        "createdAt": "2026-12-03T14:54:11.519Z",
+        "lastLogin": "2026-12-03T14:54:11.519Z"
       }
     ],
     "passwords": {
@@ -122,7 +135,8 @@
       "usr_1789206356772_wd42qq": "oauth_managed",
       "usr_1789206457769_9bh633": "anyPassword123",
       "usr_1789207250967_q2xh9o": "newpassword456",
-      "usr_1789814785257_ltpxsj": "brandNewPassword456"
+      "usr_1789814785257_ltpxsj": "brandNewPassword456",
+      "usr_1796309651519_eqq12y": "scrypt:e3026554cba1b8ccdbc9f4bb7317c05c:d9582cb62604c40a56f6809c07d1cf8a20b436052f441102e974737254f3653b9adc1386473528aedbd526e77760310cee822c9b3eae7aa2cd47de5d3b22fa46"
     },
     "projects": [
       {
@@ -381,47 +395,31 @@
     ],
     "notifications": [
       {
-        "id": "notif_1796307759435",
-        "userId": "usr_superadmin",
-        "title": "Build Complete",
-        "message": "Example (ANDROID) build has finished successfully.",
-        "type": "success",
-        "read": false,
-        "createdAt": "2026-12-03T14:22:39.435Z",
-        "link": "/builds"
-      },
-      {
-        "id": "notif_1796307739627",
-        "userId": "usr_superadmin",
-        "title": "Build Started",
-        "message": "Build for \"Example\" was submitted to the queue.",
-        "type": "info",
-        "read": false,
-        "createdAt": "2026-12-03T14:22:19.627Z",
-        "link": "/builds"
-      },
-      {
-        "id": "notif_1796307739116",
-        "userId": "usr_superadmin",
-        "title": "Project Created",
-        "message": "\"Example\" has been saved. Review status: APPROVED.",
-        "type": "success",
-        "read": false,
-        "createdAt": "2026-12-03T14:22:19.116Z"
-      },
-      {
         "id": "notif_welcome",
         "userId": "usr_superadmin",
         "title": "Welcome to Web2App Studio",
         "message": "Platform initialized. Package websites into production-ready Android and iOS mobile apps.",
         "type": "info",
         "read": true,
-        "createdAt": "2026-11-03T14:21:58.152Z"
+        "createdAt": "2026-11-03T14:52:03.840Z"
       }
     ],
     "reports": [],
     "appeals": [],
     "auditLogs": [
+      {
+        "id": "aud_1796309651582_4dgcnv",
+        "adminId": "system_auth",
+        "adminEmail": "security@web2app.studio",
+        "action": "email_verification_sent",
+        "targetType": "user",
+        "targetId": "usr_1796309651519_eqq12y",
+        "targetName": "verify_1796309651444@example.com",
+        "reason": "Verification code sent to verify_1796309651444@example.com",
+        "timestamp": "2026-12-03T14:54:11.582Z",
+        "ipAddress": "127.0.0.1",
+        "userAgent": "node"
+      },
       {
         "id": "aud_init_1",
         "adminId": "usr_superadmin",
@@ -433,7 +431,7 @@
         "reason": "Initialized production platform schemas and secure storage.",
         "previousStatus": "initializing",
         "newStatus": "active",
-        "timestamp": "2026-11-03T14:21:58.152Z",
+        "timestamp": "2026-11-03T14:52:03.840Z",
         "ipAddress": "127.0.0.1",
         "userAgent": "Web2App Studio Bootstrapper"
       }
@@ -445,7 +443,7 @@
         "severity": "high",
         "details": "Attempted conversion of known malicious domain: free-crypto-giveaway-claim.biz",
         "ipAddress": "198.51.100.78",
-        "timestamp": "2026-12-01T14:21:58.152Z",
+        "timestamp": "2026-12-01T14:52:03.840Z",
         "resolved": true
       },
       {
@@ -454,7 +452,7 @@
         "severity": "medium",
         "details": "Repeated failed password attempts (5) for account admin@web2app.studio from untrusted proxy.",
         "ipAddress": "203.0.113.195",
-        "timestamp": "2026-12-03T06:21:58.152Z",
+        "timestamp": "2026-12-03T06:52:03.840Z",
         "resolved": false
       },
       {
@@ -463,7 +461,7 @@
         "severity": "low",
         "details": "Excessive build requests (12/min) throttled for IP 185.220.101.5",
         "ipAddress": "185.220.101.5",
-        "timestamp": "2026-12-03T10:21:58.152Z",
+        "timestamp": "2026-12-03T10:52:03.840Z",
         "resolved": true
       }
     ],
@@ -513,10 +511,10 @@
         "title": "Android 15 & iOS 18 SDK Support Available",
         "message": "All generated native packages now compile with Android Target SDK 35 and iOS 18 WKWebView safe area insets.",
         "type": "update",
-        "startDate": "2026-11-28T14:21:58.152Z",
-        "endDate": "2026-12-28T14:21:58.152Z",
+        "startDate": "2026-11-28T14:52:03.840Z",
+        "endDate": "2026-12-28T14:52:03.840Z",
         "isActive": true,
-        "createdAt": "2026-11-28T14:21:58.152Z"
+        "createdAt": "2026-11-28T14:52:03.840Z"
       }
     ],
     "websiteContent": {
@@ -605,21 +603,21 @@
           "title": "Google Play Store Publishing Walkthrough",
           "category": "Publishing",
           "content": "To publish on Google Play, generate an AAB (Android App Bundle). Upload to Google Play Console, set your target age rating, declare privacy permissions, and submit for review.",
-          "lastUpdated": "2026-12-03T14:21:58.152Z"
+          "lastUpdated": "2026-12-03T14:52:03.840Z"
         },
         {
           "id": "art_apple_store",
           "title": "Apple App Store Guidelines & Xcode Signing",
           "category": "Publishing",
           "content": "Apple requires high-quality experiences. Ensure your app provides responsive navigation, offline fallback, and complies with App Store Review Guideline 4.2.",
-          "lastUpdated": "2026-12-03T14:21:58.152Z"
+          "lastUpdated": "2026-12-03T14:52:03.840Z"
         },
         {
           "id": "art_push",
           "title": "Configuring Firebase Cloud Messaging for Push Alerts",
           "category": "Features",
           "content": "Web2App Studio includes Firebase Messaging service stubs in AndroidManifest.xml. Place your google-services.json inside the android/app directory to enable.",
-          "lastUpdated": "2026-12-03T14:21:58.152Z"
+          "lastUpdated": "2026-12-03T14:52:03.840Z"
         }
       ],
       "termsOfService": "Web2App Studio Terms of Service: By using this service, you agree not to package deceptive, phishing, malicious, or copyright-infringing websites. Applications violating store guidelines will be restricted.",
@@ -637,56 +635,56 @@
         "name": "Authentication Service & JWT",
         "status": "operational",
         "latencyMs": 14,
-        "lastChecked": "2026-12-03T14:21:58.152Z"
+        "lastChecked": "2026-12-03T14:52:03.840Z"
       },
       {
         "id": "srv_db",
         "name": "Primary Database & Storage",
         "status": "operational",
         "latencyMs": 2,
-        "lastChecked": "2026-12-03T14:21:58.152Z"
+        "lastChecked": "2026-12-03T14:52:03.840Z"
       },
       {
         "id": "srv_supabase",
         "name": "Supabase PostgreSQL (gkmhmuaoztrnqgjjtzsj)",
         "status": "operational",
         "latencyMs": 35,
-        "lastChecked": "2026-12-03T14:21:58.152Z"
+        "lastChecked": "2026-12-03T14:52:03.840Z"
       },
       {
         "id": "srv_storage",
         "name": "Artifact Storage & CDN",
         "status": "operational",
         "latencyMs": 38,
-        "lastChecked": "2026-12-03T14:21:58.152Z"
+        "lastChecked": "2026-12-03T14:52:03.840Z"
       },
       {
         "id": "srv_build_mgr",
         "name": "Build Job Queue Manager",
         "status": "operational",
         "latencyMs": 22,
-        "lastChecked": "2026-12-03T14:21:58.152Z"
+        "lastChecked": "2026-12-03T14:52:03.840Z"
       },
       {
         "id": "srv_android",
         "name": "Android Build Worker Cluster",
         "status": "operational",
         "latencyMs": 65,
-        "lastChecked": "2026-12-03T14:21:58.152Z"
+        "lastChecked": "2026-12-03T14:52:03.840Z"
       },
       {
         "id": "srv_ios",
         "name": "iOS Xcode Scaffolding Service",
         "status": "operational",
         "latencyMs": 78,
-        "lastChecked": "2026-12-03T14:21:58.152Z"
+        "lastChecked": "2026-12-03T14:52:03.840Z"
       },
       {
         "id": "srv_notif",
         "name": "In-App Notification Dispatcher",
         "status": "operational",
         "latencyMs": 12,
-        "lastChecked": "2026-12-03T14:21:58.152Z"
+        "lastChecked": "2026-12-03T14:52:03.840Z"
       }
     ]
   },

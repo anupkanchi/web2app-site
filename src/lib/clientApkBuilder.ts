@@ -279,8 +279,45 @@ async function rsaSignSha256(privateKey: CryptoKey, data: Uint8Array): Promise<U
   return new Uint8Array(sig);
 }
 
+const CLIENT_KEYSTORE_STORAGE_KEY = 'web2app_client_apk_keystore_v1';
+
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
 async function getClientSigningCredentials(): Promise<ClientSigningCredentials> {
   if (cachedClientCreds) return cachedClientCreds;
+
+  // Attempt to load persisted browser signing keystore so app updates (v1.0.0 -> v1.0.1)
+  // use the exact same RSA certificate and install cleanly as an update on Android.
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const storedRaw = localStorage.getItem(CLIENT_KEYSTORE_STORAGE_KEY);
+      if (storedRaw) {
+        const parsed = JSON.parse(storedRaw);
+        if (parsed?.privateKeyJwk && parsed?.publicKeyBase64 && parsed?.certificateBase64) {
+          const privateKey = await crypto.subtle.importKey(
+            'jwk',
+            parsed.privateKeyJwk,
+            { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+            true,
+            ['sign']
+          );
+          cachedClientCreds = {
+            privateKey,
+            publicKeyDer: base64ToBytes(parsed.publicKeyBase64),
+            certificateDer: base64ToBytes(parsed.certificateBase64),
+          };
+          return cachedClientCreds;
+        }
+      }
+    }
+  } catch {
+    // Regenerate cleanly if stored keystore was corrupted or unavailable
+  }
 
   const keyPair = await crypto.subtle.generateKey(
     {
@@ -289,7 +326,7 @@ async function getClientSigningCredentials(): Promise<ClientSigningCredentials> 
       publicExponent: new Uint8Array([1, 0, 1]),
       hash: 'SHA-256',
     },
-    false,
+    true,
     ['sign', 'verify']
   );
 
@@ -325,6 +362,22 @@ async function getClientSigningCredentials(): Promise<ClientSigningCredentials> 
 
   const signature = await rsaSignSha256(keyPair.privateKey, tbsCertificate);
   const certificateDer = derSequence(tbsCertificate, sha256WithRsaAlgId, derBitString(signature));
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const privateKeyJwk = await crypto.subtle.exportKey('jwk', keyPair.privateKey);
+      localStorage.setItem(
+        CLIENT_KEYSTORE_STORAGE_KEY,
+        JSON.stringify({
+          privateKeyJwk,
+          publicKeyBase64: bytesToBase64(spki),
+          certificateBase64: bytesToBase64(certificateDer),
+        })
+      );
+    }
+  } catch {
+    // Non-fatal in restricted storage environments
+  }
 
   cachedClientCreds = {
     privateKey: keyPair.privateKey,
@@ -928,6 +981,7 @@ async function encodeClassesDex(packageName: string, websiteUrl: string): Promis
 
   const rawStrings = [
     '<init>',
+    'I',
     'Landroid/app/Activity;',
     'Landroid/content/Context;',
     'Landroid/os/Bundle;',
@@ -938,6 +992,7 @@ async function encodeClassesDex(packageName: string, websiteUrl: string): Promis
     'Ljava/lang/String;',
     mainClassDesc,
     'V',
+    'VI',
     'VL',
     'VZ',
     'Z',
@@ -947,9 +1002,17 @@ async function encodeClassesDex(packageName: string, websiteUrl: string): Promis
     'loadUrl',
     'onBackPressed',
     'onCreate',
+    'setBuiltInZoomControls',
     'setContentView',
+    'setDisplayZoomControls',
     'setDomStorageEnabled',
+    'setFitsSystemWindows',
     'setJavaScriptEnabled',
+    'setLoadWithOverviewMode',
+    'setScrollBarStyle',
+    'setSupportZoom',
+    'setTextZoom',
+    'setUseWideViewPort',
     'setWebViewClient',
     'webView',
     'L',
@@ -966,6 +1029,7 @@ async function encodeClassesDex(packageName: string, websiteUrl: string): Promis
   };
 
   const rawTypes = [
+    'I',
     'Landroid/app/Activity;',
     'Landroid/content/Context;',
     'Landroid/os/Bundle;',
@@ -993,6 +1057,7 @@ async function encodeClassesDex(packageName: string, websiteUrl: string): Promis
   const protoDefs: ProtoDef[] = [
     { shorty: 'V', ret: 'V', params: [] },
     { shorty: 'Z', ret: 'Z', params: [] },
+    { shorty: 'VI', ret: 'V', params: ['I'] },
     { shorty: 'VL', ret: 'V', params: ['Landroid/content/Context;'] },
     { shorty: 'VL', ret: 'V', params: ['Landroid/os/Bundle;'] },
     { shorty: 'VL', ret: 'V', params: ['Landroid/view/View;'] },
@@ -1037,8 +1102,16 @@ async function encodeClassesDex(packageName: string, websiteUrl: string): Promis
     { cls: 'Landroid/app/Activity;', name: 'onCreate', ret: 'V', params: ['Landroid/os/Bundle;'] },
     { cls: 'Landroid/app/Activity;', name: 'onBackPressed', ret: 'V', params: [] },
     { cls: 'Landroid/app/Activity;', name: 'setContentView', ret: 'V', params: ['Landroid/view/View;'] },
+    { cls: 'Landroid/view/View;', name: 'setFitsSystemWindows', ret: 'V', params: ['Z'] },
+    { cls: 'Landroid/view/View;', name: 'setScrollBarStyle', ret: 'V', params: ['I'] },
+    { cls: 'Landroid/webkit/WebSettings;', name: 'setBuiltInZoomControls', ret: 'V', params: ['Z'] },
+    { cls: 'Landroid/webkit/WebSettings;', name: 'setDisplayZoomControls', ret: 'V', params: ['Z'] },
     { cls: 'Landroid/webkit/WebSettings;', name: 'setDomStorageEnabled', ret: 'V', params: ['Z'] },
     { cls: 'Landroid/webkit/WebSettings;', name: 'setJavaScriptEnabled', ret: 'V', params: ['Z'] },
+    { cls: 'Landroid/webkit/WebSettings;', name: 'setLoadWithOverviewMode', ret: 'V', params: ['Z'] },
+    { cls: 'Landroid/webkit/WebSettings;', name: 'setSupportZoom', ret: 'V', params: ['Z'] },
+    { cls: 'Landroid/webkit/WebSettings;', name: 'setTextZoom', ret: 'V', params: ['I'] },
+    { cls: 'Landroid/webkit/WebSettings;', name: 'setUseWideViewPort', ret: 'V', params: ['Z'] },
     { cls: 'Landroid/webkit/WebView;', name: '<init>', ret: 'V', params: ['Landroid/content/Context;'] },
     { cls: 'Landroid/webkit/WebView;', name: 'canGoBack', ret: 'Z', params: [] },
     { cls: 'Landroid/webkit/WebView;', name: 'getSettings', ret: 'Landroid/webkit/WebSettings;', params: [] },
@@ -1099,8 +1172,16 @@ async function encodeClassesDex(packageName: string, websiteUrl: string): Promis
   const mActOnCreate = mIdx('Landroid/app/Activity;', 'onCreate', 'V', ['Landroid/os/Bundle;']);
   const mActOnBack = mIdx('Landroid/app/Activity;', 'onBackPressed', 'V', []);
   const mActSetContent = mIdx('Landroid/app/Activity;', 'setContentView', 'V', ['Landroid/view/View;']);
-  const mWsJs = mIdx('Landroid/webkit/WebSettings;', 'setJavaScriptEnabled', 'V', ['Z']);
+  const mViewFitsSysWin = mIdx('Landroid/view/View;', 'setFitsSystemWindows', 'V', ['Z']);
+  const mViewScrollBarStyle = mIdx('Landroid/view/View;', 'setScrollBarStyle', 'V', ['I']);
+  const mWsBuiltInZoom = mIdx('Landroid/webkit/WebSettings;', 'setBuiltInZoomControls', 'V', ['Z']);
+  const mWsDisplayZoom = mIdx('Landroid/webkit/WebSettings;', 'setDisplayZoomControls', 'V', ['Z']);
   const mWsDom = mIdx('Landroid/webkit/WebSettings;', 'setDomStorageEnabled', 'V', ['Z']);
+  const mWsJs = mIdx('Landroid/webkit/WebSettings;', 'setJavaScriptEnabled', 'V', ['Z']);
+  const mWsOverview = mIdx('Landroid/webkit/WebSettings;', 'setLoadWithOverviewMode', 'V', ['Z']);
+  const mWsSupportZoom = mIdx('Landroid/webkit/WebSettings;', 'setSupportZoom', 'V', ['Z']);
+  const mWsTextZoom = mIdx('Landroid/webkit/WebSettings;', 'setTextZoom', 'V', ['I']);
+  const mWsWide = mIdx('Landroid/webkit/WebSettings;', 'setUseWideViewPort', 'V', ['Z']);
   const mWvInit = mIdx('Landroid/webkit/WebView;', '<init>', 'V', ['Landroid/content/Context;']);
   const mWvGetSettings = mIdx('Landroid/webkit/WebView;', 'getSettings', 'Landroid/webkit/WebSettings;', []);
   const mWvSetClient = mIdx('Landroid/webkit/WebView;', 'setWebViewClient', 'V', ['Landroid/webkit/WebViewClient;']);
@@ -1119,11 +1200,23 @@ async function encodeClassesDex(packageName: string, websiteUrl: string): Promis
     0x0022, tWebView,
     0x2070, mWvInit, 0x0030,
     0x305b, fieldIdx,
+    0x1212, // const/4 v2, 1
+    0x206e, mViewFitsSysWin, 0x0020, // webView.setFitsSystemWindows(true)
+    0x0212, // const/4 v2, 0
+    0x206e, mViewScrollBarStyle, 0x0020, // webView.setScrollBarStyle(0)
     0x106e, mWvGetSettings, 0x0000,
-    0x010c,
-    0x1212,
-    0x206e, mWsJs, 0x0021,
-    0x206e, mWsDom, 0x0021,
+    0x010c, // move-result-object v1 (WebSettings)
+    0x1212, // const/4 v2, 1
+    0x206e, mWsJs, 0x0021, // setJavaScriptEnabled(true)
+    0x206e, mWsDom, 0x0021, // setDomStorageEnabled(true)
+    0x206e, mWsWide, 0x0021, // setUseWideViewPort(true)
+    0x206e, mWsOverview, 0x0021, // setLoadWithOverviewMode(true)
+    0x0212, // const/4 v2, 0
+    0x206e, mWsSupportZoom, 0x0021, // setSupportZoom(false)
+    0x206e, mWsBuiltInZoom, 0x0021, // setBuiltInZoomControls(false)
+    0x206e, mWsDisplayZoom, 0x0021, // setDisplayZoomControls(false)
+    0x0213, 0x0064, // const/16 v2, 100
+    0x206e, mWsTextZoom, 0x0021, // setTextZoom(100)
     0x0222, tWebViewClient,
     0x1070, mWvcInit, 0x0002,
     0x206e, mWvSetClient, 0x0020,

@@ -56,6 +56,7 @@ export default function App() {
     const appName = params.get('appName') || 'Web2App';
     const pkg = params.get('pkg') || 'com.web2app.app';
     const version = params.get('version') || '1.0.0';
+    const versionCode = Math.max(1, Number(params.get('versionCode')) || 1);
     const minSdk = Math.max(21, Math.min(35, Number(params.get('minSdk')) || 24));
     const targetSdk = Math.max(minSdk, Math.min(35, Number(params.get('targetSdk')) || 35));
     const rawOrientation = (params.get('orientation') || 'portrait').toLowerCase();
@@ -79,7 +80,7 @@ export default function App() {
       androidConfig: {
         packageName: pkg,
         versionName: version,
-        versionCode: 1,
+        versionCode,
         minSdk,
         targetSdk,
         format: format === 'aab' ? 'aab' : 'apk',
@@ -95,7 +96,7 @@ export default function App() {
         bundleId: pkg,
         appName,
         version,
-        buildNumber: 1,
+        buildNumber: versionCode,
         orientation,
         statusBarStyle: 'default',
         safeAreaHandling: true,
@@ -620,7 +621,10 @@ export default function App() {
             onPreviewApp={(proj) => setPreviewingProject(proj)}
             onBuildApp={handleStartBuild}
             onDeleteApp={handleDeleteApp}
-            onProjectUpdated={() => refreshProjects()}
+            onProjectUpdated={(updated) => {
+              setProjects((prev) => [updated, ...prev.filter((p) => p.id !== updated.id)]);
+              refreshProjects();
+            }}
           />
         )}
 
@@ -631,6 +635,7 @@ export default function App() {
             currentUser={currentUser}
             onSave={(saved) => {
               setEditingProject(saved);
+              setProjects((prev) => [saved, ...prev.filter((p) => p.id !== saved.id)]);
               refreshProjects();
             }}
             onStartBuild={handleStartBuild}

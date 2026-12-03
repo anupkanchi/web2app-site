@@ -837,6 +837,7 @@ export function encodeClassesDex(packageName: string, websiteUrl: string): Buffe
   // 1. Collect & lexicographically sort all unique strings (by UTF-8 byte order)
   const rawStrings = [
     '<init>',
+    'I',
     'Landroid/app/Activity;',
     'Landroid/content/Context;',
     'Landroid/os/Bundle;',
@@ -847,6 +848,7 @@ export function encodeClassesDex(packageName: string, websiteUrl: string): Buffe
     'Ljava/lang/String;',
     mainClassDesc,
     'V',
+    'VI',
     'VL',
     'VZ',
     'Z',
@@ -856,9 +858,17 @@ export function encodeClassesDex(packageName: string, websiteUrl: string): Buffe
     'loadUrl',
     'onBackPressed',
     'onCreate',
+    'setBuiltInZoomControls',
     'setContentView',
+    'setDisplayZoomControls',
     'setDomStorageEnabled',
+    'setFitsSystemWindows',
     'setJavaScriptEnabled',
+    'setLoadWithOverviewMode',
+    'setScrollBarStyle',
+    'setSupportZoom',
+    'setTextZoom',
+    'setUseWideViewPort',
     'setWebViewClient',
     'webView',
     'L',
@@ -878,6 +888,7 @@ export function encodeClassesDex(packageName: string, websiteUrl: string): Buffe
 
   // 2. Collect & sort type_ids (sorted by descriptor_idx!)
   const rawTypes = [
+    'I',
     'Landroid/app/Activity;',
     'Landroid/content/Context;',
     'Landroid/os/Bundle;',
@@ -906,6 +917,7 @@ export function encodeClassesDex(packageName: string, websiteUrl: string): Buffe
   const protoDefs: ProtoDef[] = [
     { shorty: 'V', ret: 'V', params: [] },
     { shorty: 'Z', ret: 'Z', params: [] },
+    { shorty: 'VI', ret: 'V', params: ['I'] },
     { shorty: 'VL', ret: 'V', params: ['Landroid/content/Context;'] },
     { shorty: 'VL', ret: 'V', params: ['Landroid/os/Bundle;'] },
     { shorty: 'VL', ret: 'V', params: ['Landroid/view/View;'] },
@@ -955,8 +967,16 @@ export function encodeClassesDex(packageName: string, websiteUrl: string): Buffe
     { cls: 'Landroid/app/Activity;', name: 'onCreate', ret: 'V', params: ['Landroid/os/Bundle;'] },
     { cls: 'Landroid/app/Activity;', name: 'onBackPressed', ret: 'V', params: [] },
     { cls: 'Landroid/app/Activity;', name: 'setContentView', ret: 'V', params: ['Landroid/view/View;'] },
+    { cls: 'Landroid/view/View;', name: 'setFitsSystemWindows', ret: 'V', params: ['Z'] },
+    { cls: 'Landroid/view/View;', name: 'setScrollBarStyle', ret: 'V', params: ['I'] },
+    { cls: 'Landroid/webkit/WebSettings;', name: 'setBuiltInZoomControls', ret: 'V', params: ['Z'] },
+    { cls: 'Landroid/webkit/WebSettings;', name: 'setDisplayZoomControls', ret: 'V', params: ['Z'] },
     { cls: 'Landroid/webkit/WebSettings;', name: 'setDomStorageEnabled', ret: 'V', params: ['Z'] },
     { cls: 'Landroid/webkit/WebSettings;', name: 'setJavaScriptEnabled', ret: 'V', params: ['Z'] },
+    { cls: 'Landroid/webkit/WebSettings;', name: 'setLoadWithOverviewMode', ret: 'V', params: ['Z'] },
+    { cls: 'Landroid/webkit/WebSettings;', name: 'setSupportZoom', ret: 'V', params: ['Z'] },
+    { cls: 'Landroid/webkit/WebSettings;', name: 'setTextZoom', ret: 'V', params: ['I'] },
+    { cls: 'Landroid/webkit/WebSettings;', name: 'setUseWideViewPort', ret: 'V', params: ['Z'] },
     { cls: 'Landroid/webkit/WebView;', name: '<init>', ret: 'V', params: ['Landroid/content/Context;'] },
     { cls: 'Landroid/webkit/WebView;', name: 'canGoBack', ret: 'Z', params: [] },
     { cls: 'Landroid/webkit/WebView;', name: 'getSettings', ret: 'Landroid/webkit/WebSettings;', params: [] },
@@ -1016,10 +1036,18 @@ export function encodeClassesDex(packageName: string, websiteUrl: string): Buffe
   const mActOnCreate = mIdx('Landroid/app/Activity;', 'onCreate', 'V', ['Landroid/os/Bundle;']);
   const mActOnBack = mIdx('Landroid/app/Activity;', 'onBackPressed', 'V', []);
   const mActSetContent = mIdx('Landroid/app/Activity;', 'setContentView', 'V', ['Landroid/view/View;']);
+  const mViewFitsSys = mIdx('Landroid/view/View;', 'setFitsSystemWindows', 'V', ['Z']);
   const mWsJs = mIdx('Landroid/webkit/WebSettings;', 'setJavaScriptEnabled', 'V', ['Z']);
   const mWsDom = mIdx('Landroid/webkit/WebSettings;', 'setDomStorageEnabled', 'V', ['Z']);
+  const mWsWide = mIdx('Landroid/webkit/WebSettings;', 'setUseWideViewPort', 'V', ['Z']);
+  const mWsOverview = mIdx('Landroid/webkit/WebSettings;', 'setLoadWithOverviewMode', 'V', ['Z']);
+  const mWsSupportZoom = mIdx('Landroid/webkit/WebSettings;', 'setSupportZoom', 'V', ['Z']);
+  const mWsBuiltInZoom = mIdx('Landroid/webkit/WebSettings;', 'setBuiltInZoomControls', 'V', ['Z']);
+  const mWsDisplayZoom = mIdx('Landroid/webkit/WebSettings;', 'setDisplayZoomControls', 'V', ['Z']);
+  const mWsTextZoom = mIdx('Landroid/webkit/WebSettings;', 'setTextZoom', 'V', ['I']);
   const mWvInit = mIdx('Landroid/webkit/WebView;', '<init>', 'V', ['Landroid/content/Context;']);
   const mWvGetSettings = mIdx('Landroid/webkit/WebView;', 'getSettings', 'Landroid/webkit/WebSettings;', []);
+  const mWvSetScrollStyle = mIdx('Landroid/view/View;', 'setScrollBarStyle', 'V', ['I']);
   const mWvSetClient = mIdx('Landroid/webkit/WebView;', 'setWebViewClient', 'V', ['Landroid/webkit/WebViewClient;']);
   const mWvLoadUrl = mIdx('Landroid/webkit/WebView;', 'loadUrl', 'V', ['Ljava/lang/String;']);
   const mWvCanGoBack = mIdx('Landroid/webkit/WebView;', 'canGoBack', 'Z', []);
@@ -1042,11 +1070,23 @@ export function encodeClassesDex(packageName: string, websiteUrl: string): Buffe
     0x0022, tWebView, // new-instance v0, WebView
     0x2070, mWvInit, 0x0030, // invoke-direct {v0, v3}, WebView.<init>(Context)V
     0x305b, fieldIdx, // iput-object v0, v3, MainActivity.webView
+    0x1212, // const/4 v2, 1 (true)
+    0x206e, mViewFitsSys, 0x0020, // invoke-virtual {v0, v2}, View.setFitsSystemWindows(true)V
+    0x0212, // const/4 v2, 0 (SCROLLBARS_INSIDE_OVERLAY)
+    0x206e, mWvSetScrollStyle, 0x0020, // invoke-virtual {v0, v2}, WebView.setScrollBarStyle(0)V
     0x106e, mWvGetSettings, 0x0000, // invoke-virtual {v0}, WebView.getSettings()
     0x010c, // move-result-object v1
-    0x1212, // const/4 v2, 1  (opcode 0x12, dest v2, lit 1 -> 0x12 | (2<<8) | (1<<12) = 0x1212)
-    0x206e, mWsJs, 0x0021, // invoke-virtual {v1, v2}, WebSettings.setJavaScriptEnabled(Z)V
-    0x206e, mWsDom, 0x0021, // invoke-virtual {v1, v2}, WebSettings.setDomStorageEnabled(Z)V
+    0x1212, // const/4 v2, 1 (true)
+    0x206e, mWsJs, 0x0021, // invoke-virtual {v1, v2}, WebSettings.setJavaScriptEnabled(true)V
+    0x206e, mWsDom, 0x0021, // invoke-virtual {v1, v2}, WebSettings.setDomStorageEnabled(true)V
+    0x206e, mWsWide, 0x0021, // invoke-virtual {v1, v2}, WebSettings.setUseWideViewPort(true)V
+    0x206e, mWsOverview, 0x0021, // invoke-virtual {v1, v2}, WebSettings.setLoadWithOverviewMode(true)V
+    0x0212, // const/4 v2, 0 (false)
+    0x206e, mWsSupportZoom, 0x0021, // invoke-virtual {v1, v2}, WebSettings.setSupportZoom(false)V
+    0x206e, mWsBuiltInZoom, 0x0021, // invoke-virtual {v1, v2}, WebSettings.setBuiltInZoomControls(false)V
+    0x206e, mWsDisplayZoom, 0x0021, // invoke-virtual {v1, v2}, WebSettings.setDisplayZoomControls(false)V
+    0x0213, 0x0064, // const/16 v2, 100
+    0x206e, mWsTextZoom, 0x0021, // invoke-virtual {v1, v2}, WebSettings.setTextZoom(100)V
     0x0222, tWebViewClient, // new-instance v2, WebViewClient
     0x1070, mWvcInit, 0x0002, // invoke-direct {v2}, WebViewClient.<init>()V
     0x206e, mWvSetClient, 0x0020, // invoke-virtual {v0, v2}, WebView.setWebViewClient(WebViewClient)V

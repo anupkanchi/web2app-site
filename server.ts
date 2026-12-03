@@ -738,6 +738,17 @@ async function resolveAuthenticatedUser(req: Request): Promise<UserProfile | nul
   }
 }
 
+function userOwnsRecord(
+  user: { id: string; email?: string },
+  record?: { userId?: string; userEmail?: string } | null
+): boolean {
+  if (!record) return false;
+  if (record.userId === user.id) return true;
+  const uEmail = (user.email || '').trim().toLowerCase();
+  const rEmail = (record.userEmail || '').trim().toLowerCase();
+  return Boolean(uEmail && rEmail && uEmail === rEmail);
+}
+
 function requireAdmin(req: Request, res: Response, allowedRoles: UserRole[] = ['super_admin', 'admin', 'moderator']): UserProfile | null {
   const user = getAuthenticatedUser(req);
   if (!user) {
@@ -1671,7 +1682,13 @@ app.get('/api/webview-proxy', async (req: Request, res: Response) => {
     } catch {
       targetPath = '/';
     }
-    const baseTag = `<base href="${safeHref}"><script>(function(){try{if(window.location&&window.location.pathname==='/api/webview-proxy'){window.history.replaceState(null,'',${JSON.stringify(targetPath)});}}catch(e){}})();</script>`;
+    const hasViewportMeta = /<meta[^>]+name=["']?viewport["']?[^>]*>/i.test(html);
+    const viewportMetaTag = hasViewportMeta
+      ? ''
+      : '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">';
+    const fitStyleTag =
+      '<style id="web2app-fit-guard">html,body{max-width:100%!important;overflow-x:hidden!important;-webkit-text-size-adjust:100%;}</style>';
+    const baseTag = `<base href="${safeHref}">${viewportMetaTag}${fitStyleTag}<script>(function(){try{if(window.location&&window.location.pathname==='/api/webview-proxy'){window.history.replaceState(null,'',${JSON.stringify(targetPath)});}}catch(e){}})();</script>`;
     if (/<head[^>]*>/i.test(html)) {
       html = html.replace(/<head[^>]*>/i, (match) => `${match}\n${baseTag}`);
     } else {
@@ -1717,7 +1734,7 @@ app.get('/api/projects', async (req: Request, res: Response) => {
 
   // Auto-approval: ensure user projects are approved without admin gating
   const userProjects = db.projects
-    .filter((p) => p.userId === user.id)
+    .filter((p) => userOwnsRecord(user, p))
     .map((p) => {
       if (p.reviewStatus === 'pending_review' || p.reviewStatus === 'changes_required' || p.reviewStatus === 'rejected') {
         p.reviewStatus = 'approved';
@@ -1735,7 +1752,7 @@ app.get('/api/projects/:id', async (req: Request, res: Response) => {
 
   const project = db.projects.find((p) => p.id === req.params.id);
   if (!project) return res.status(404).json({ error: 'Project not found' });
-  if (project.userId !== user.id && user.role !== 'admin' && user.role !== 'super_admin' && user.role !== 'moderator') {
+  if (!userOwnsRecord(user, project) && user.role !== 'admin' && user.role !== 'super_admin' && user.role !== 'moderator') {
     return res.status(403).json({ error: 'Forbidden: You do not own this project' });
   }
 
@@ -1792,7 +1809,7 @@ app.post('/api/projects', async (req: Request, res: Response) => {
   const newProject: AppProject = {
     id: `proj_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
     userId: user.id,
-    userEmail: user.email,
+    userEmail: (user.email || '').trim().toLowerCase(),
     appName: cleanAppName,
     websiteUrl: rawUrl,
     shortDescription: data.shortDescription || '',
@@ -1821,8 +1838,8 @@ app.post('/api/projects', async (req: Request, res: Response) => {
       fullScreenMode: 'normal',
     },
     iosConfig: data.iosConfig || {
-      bundleId: `com.${user.name.toLowerCase().replace(/[^a-z0-9]/g, '') || 'app'}.${data.appName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'mobile'}`,
-      appName: data.appName,
+      bundleId: `com.${user.name.toLowerCase().replace(/[^a-z0-9]/g, '') || 'app'}.${cleanAppName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'mobile'}`,
+      appName: cleanAppName,
       version: '1.0.0',
       buildNumber: 1,
       orientation: 'portrait',
@@ -1848,7 +1865,7 @@ app.post('/api/projects', async (req: Request, res: Response) => {
       allowFileAccess: true,
       cacheMode: 'default',
     },
-    status: 'draft',
+    status: data.status || 'ready',
     reviewStatus: initialReviewStatus,
     automatedCheck,
     internalNotes: [],
@@ -1880,18 +1897,46 @@ app.put('/api/projects/:id', async (req: Request, res: Response) => {
   if (index === -1) return res.status(404).json({ error: 'Project not found' });
 
   const existing = db.projects[index];
-  if (existing.userId !== user.id && user.role !== 'admin' && user.role !== 'super_admin') {
+  if (!userOwnsRecord(user, existing) && user.role !== 'admin' && user.role !== 'super_admin') {
     return res.status(403).json({ error: 'Forbidden' });
   }
 
   // User requirement: auto-approval enabled, no admin verification needed
   const nextReviewStatus = 'approved';
+  const body = req.body || {};
+  let normalizedWebsiteUrl = typeof body.websiteUrl === 'string' ? body.websiteUrl.trim() : existing.websiteUrl;
+  if (normalizedWebsiteUrl && !/^https?:\/\//i.test(normalizedWebsiteUrl)) {
+    normalizedWebsiteUrl = `https://${normalizedWebsiteUrl}`;
+  }
+
+  const nextAndroidConfig = body.androidConfig
+    ? {
+        ...existing.androidConfig,
+        ...body.androidConfig,
+        packageName: body.androidConfig.packageName?.trim() || existing.androidConfig.packageName,
+        versionCode: Math.max(1, Number(body.androidConfig.versionCode) || existing.androidConfig.versionCode || 1),
+      }
+    : existing.androidConfig;
+
+  const nextIosConfig = body.iosConfig
+    ? {
+        ...existing.iosConfig,
+        ...body.iosConfig,
+        bundleId: body.iosConfig.bundleId?.trim() || existing.iosConfig.bundleId,
+        buildNumber: Math.max(1, Number(body.iosConfig.buildNumber) || existing.iosConfig.buildNumber || 1),
+      }
+    : existing.iosConfig;
 
   const updated: AppProject = {
     ...existing,
-    ...req.body,
+    ...body,
     id: existing.id,
     userId: existing.userId,
+    userEmail: existing.userEmail || (user.email || '').trim().toLowerCase(),
+    websiteUrl: normalizedWebsiteUrl || existing.websiteUrl,
+    androidConfig: nextAndroidConfig,
+    iosConfig: nextIosConfig,
+    status: body.status || (existing.status === 'draft' ? 'ready' : existing.status),
     reviewStatus: nextReviewStatus,
     lastModified: new Date().toISOString(),
   };
@@ -1913,7 +1958,7 @@ app.delete('/api/projects/:id', async (req: Request, res: Response) => {
   const proj = db.projects[index];
   const isDemo = proj.id === 'proj_showcase_news' || proj.appName.toLowerCase().includes('hacker news');
 
-  if (proj.userId !== user.id && user.role !== 'admin' && user.role !== 'super_admin' && !isDemo) {
+  if (!userOwnsRecord(user, proj) && user.role !== 'admin' && user.role !== 'super_admin' && !isDemo) {
     return res.status(403).json({ error: 'Forbidden' });
   }
 
@@ -1929,13 +1974,15 @@ app.post('/api/projects/:id/duplicate', async (req: Request, res: Response) => {
 
   const project = db.projects.find((p) => p.id === req.params.id);
   if (!project) return res.status(404).json({ error: 'Project not found' });
-  if (project.userId !== user.id && user.role !== 'admin' && user.role !== 'super_admin') {
+  if (!userOwnsRecord(user, project) && user.role !== 'admin' && user.role !== 'super_admin') {
     return res.status(403).json({ error: 'Forbidden' });
   }
 
   const duplicate: AppProject = {
     ...JSON.parse(JSON.stringify(project)),
     id: `proj_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
+    userId: user.id,
+    userEmail: (user.email || project.userEmail || '').trim().toLowerCase(),
     appName: `${project.appName} (Copy)`,
     reviewStatus: 'approved',
     createdAt: new Date().toISOString(),
@@ -2144,7 +2191,7 @@ app.get('/api/builds', async (req: Request, res: Response) => {
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   const { projectId } = req.query;
-  let builds = db.builds.filter((b) => b.userId === user.id);
+  let builds = db.builds.filter((b) => userOwnsRecord(user, b));
   if (projectId) {
     builds = builds.filter((b) => b.projectId === projectId);
   }
@@ -2157,7 +2204,7 @@ app.get('/api/builds/:id', async (req: Request, res: Response) => {
 
   const build = db.builds.find((b) => b.id === req.params.id);
   if (!build) return res.status(404).json({ error: 'Build not found' });
-  if (build.userId !== user.id && user.role !== 'admin' && user.role !== 'super_admin') {
+  if (!userOwnsRecord(user, build) && user.role !== 'admin' && user.role !== 'super_admin') {
     return res.status(403).json({ error: 'Forbidden' });
   }
 
@@ -2171,7 +2218,7 @@ app.post('/api/builds', async (req: Request, res: Response) => {
   const { projectId, platform, format } = req.body;
   const project = db.projects.find((p) => p.id === projectId);
   if (!project) return res.status(404).json({ error: 'Project not found' });
-  if (project.userId !== user.id && user.role !== 'admin' && user.role !== 'super_admin') {
+  if (!userOwnsRecord(user, project) && user.role !== 'admin' && user.role !== 'super_admin') {
     return res.status(403).json({ error: 'Forbidden' });
   }
 
@@ -2325,7 +2372,7 @@ app.get('/api/builds/:id/download/:filename', async (req: Request, res: Response
     .digest('hex')
     .slice(0, 12);
 
-  const cachedFilePath = path.join(ARTIFACTS_DIR, `v3_${id}_${configSignature}_${safeFilename}`);
+  const cachedFilePath = path.join(ARTIFACTS_DIR, `v4_${id}_${configSignature}_${safeFilename}`);
   if (fs.existsSync(cachedFilePath)) {
     const stat = fs.statSync(cachedFilePath);
     res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
@@ -2521,6 +2568,7 @@ app.get('/api/projects/:id/download/:format', async (req: Request, res: Response
       const appName = req.query.appName ? String(req.query.appName) : 'My App';
       const websiteUrl = req.query.websiteUrl ? String(req.query.websiteUrl) : 'https://web2app.site';
       const versionName = req.query.version ? String(req.query.version) : '1.0.0';
+      const versionCode = Math.max(1, Number(req.query.versionCode) || 1);
       const packageName = req.query.pkg ? String(req.query.pkg) : 'com.web2app.app';
       const minSdk = req.query.minSdk ? Number(req.query.minSdk) : 24;
       const targetSdk = req.query.targetSdk ? Number(req.query.targetSdk) : 35;
@@ -2540,7 +2588,7 @@ app.get('/api/projects/:id/download/:format', async (req: Request, res: Response
         androidConfig: {
           packageName,
           versionName,
-          versionCode: 1,
+          versionCode,
           minSdk,
           targetSdk,
           format: 'apk',
@@ -2556,7 +2604,7 @@ app.get('/api/projects/:id/download/:format', async (req: Request, res: Response
           bundleId: packageName,
           appName,
           version: versionName,
-          buildNumber: 1,
+          buildNumber: versionCode,
           orientation: orientation as any,
           statusBarStyle: 'default',
           safeAreaHandling: true,

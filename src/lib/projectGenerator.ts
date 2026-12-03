@@ -157,9 +157,16 @@ class MainActivity : AppCompatActivity() {
         settings.javaScriptEnabled = ${project.webViewEngine.javaScriptEnabled}
         settings.domStorageEnabled = ${project.webViewEngine.domStorageEnabled}
         settings.databaseEnabled = ${project.webViewEngine.databaseEnabled}
+        settings.useWideViewPort = true
+        settings.loadWithOverviewMode = true
+        settings.setSupportZoom(false)
+        settings.builtInZoomControls = false
+        settings.displayZoomControls = false
+        settings.textZoom = 100
         settings.setSupportMultipleWindows(true)
         settings.allowFileAccess = ${project.webViewEngine.allowFileAccess}
         settings.cacheMode = WebSettings.LOAD_DEFAULT
+        webView.scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
         ${project.webViewEngine.userAgent ? `settings.userAgentString = "${project.webViewEngine.userAgent}"` : '// Default user agent'}
 
         webView.webViewClient = object : WebViewClient() {
@@ -249,7 +256,8 @@ class MainActivity : AppCompatActivity() {
 <androidx.swiperefreshlayout.widget.SwipeRefreshLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/swipeRefresh"
     android:layout_width="match_parent"
-    android:layout_height="match_parent">
+    android:layout_height="match_parent"
+    android:fitsSystemWindows="${androidConfig.fullScreenMode !== 'edge_to_edge'}">
 
     <RelativeLayout
         android:layout_width="match_parent"
@@ -439,7 +447,7 @@ struct ContentView: View {
                 canGoBack: $canGoBack,
                 webViewInstance: $webView
             )
-            .edgesIgnoringSafeArea(${iosConfig.safeAreaHandling ? '.all' : '[]'})
+            .edgesIgnoringSafeArea(${iosConfig.safeAreaHandling ? '[]' : '.all'})
 
             if isLoading {
                 VStack {
@@ -467,6 +475,20 @@ struct WebViewContainer: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
+        let viewportScript = """
+            var existing = document.querySelector('meta[name=viewport]');
+            var target = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+            if (existing) {
+                existing.setAttribute('content', target);
+            } else if (document.head) {
+                var meta = document.createElement('meta');
+                meta.name = 'viewport';
+                meta.content = target;
+                document.head.appendChild(meta);
+            }
+        """
+        let userScript = WKUserScript(source: viewportScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+        configuration.userContentController.addUserScript(userScript)
         let preferences = WKWebpagePreferences()
         preferences.allowsContentJavaScript = ${webViewEngine.javaScriptEnabled ?? true}
         configuration.defaultWebpagePreferences = preferences
@@ -475,6 +497,9 @@ struct WebViewContainer: UIViewRepresentable {
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
+        webView.scrollView.minimumZoomScale = 1.0
+        webView.scrollView.maximumZoomScale = 1.0
+        webView.scrollView.bouncesZoom = false
 
         DispatchQueue.main.async {
             self.webViewInstance = webView
