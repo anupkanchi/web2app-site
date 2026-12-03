@@ -78,6 +78,7 @@ export const AppWizard: React.FC<AppWizardProps> = ({
   const [urlChecking, setUrlChecking] = useState(false);
   const [urlValidation, setUrlValidation] = useState<UrlValidationResult | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [iconPreview, setIconPreview] = useState<string>(initialProject?.iconUrl || '');
   const [iconDimensionWarning, setIconDimensionWarning] = useState<string | null>(null);
   const [activePlatformTab, setActivePlatformTab] = useState<'android' | 'ios'>('android');
@@ -428,7 +429,7 @@ export const AppWizard: React.FC<AppWizardProps> = ({
   };
 
   const handleClearIcon = () => {
-    setIconPreview(null);
+    setIconPreview('');
     setIconDimensionWarning(null);
     setProject((prev) => ({ ...prev, iconUrl: '' }));
   };
@@ -496,14 +497,31 @@ export const AppWizard: React.FC<AppWizardProps> = ({
 
   // Save Project
   const handleSave = async (): Promise<AppProject | null> => {
+    if (saving) return null;
+    setActionError(null);
+
+    const rawUrl = (project.websiteUrl || (urlInputDisplay ? `https://${urlInputDisplay}` : '')).trim();
+    const normalizedWebsiteUrl = rawUrl ? normalizeUrl(rawUrl) : '';
+    if (!normalizedWebsiteUrl) {
+      setActionError('Please enter a website URL in Step 1 before saving or creating your app.');
+      return null;
+    }
+
+    const derivedName = (project.appName || deriveWebsiteName(normalizedWebsiteUrl) || 'My Mobile App').trim();
+    const payload: Partial<AppProject> = {
+      ...project,
+      appName: derivedName,
+      websiteUrl: normalizedWebsiteUrl,
+    };
+
     setSaving(true);
     setSaveSuccess(false);
     try {
       let saved: AppProject;
-      if (project.id) {
-        saved = await api.updateProject(project.id, project);
+      if (payload.id) {
+        saved = await api.updateProject(payload.id, payload);
       } else {
-        saved = await api.createProject(project);
+        saved = await api.createProject(payload);
       }
       setProject(saved);
       setSaveSuccess(true);
@@ -511,7 +529,7 @@ export const AppWizard: React.FC<AppWizardProps> = ({
       setTimeout(() => setSaveSuccess(false), 3000);
       return saved;
     } catch (err: any) {
-      alert(err.message || 'Failed to save project');
+      setActionError(err?.message || 'Failed to save project. Please try again.');
       return null;
     } finally {
       setSaving(false);
@@ -521,9 +539,10 @@ export const AppWizard: React.FC<AppWizardProps> = ({
   // Download Source Project Archive
   const handleDownloadProjectZip = async (target: 'android' | 'ios' | 'both') => {
     if (!project.appName || !project.websiteUrl) {
-      alert('Please configure App Name and Website URL first');
+      setActionError('Please configure App Name and Website URL first.');
       return;
     }
+    setActionError(null);
     try {
       const blob = await createProjectZip(project as AppProject, target);
       const url = window.URL.createObjectURL(blob);
@@ -532,10 +551,10 @@ export const AppWizard: React.FC<AppWizardProps> = ({
       a.download = `${project.appName.replace(/[^a-zA-Z0-9]/g, '_')}_${target}_project.zip`;
       document.body.appendChild(a);
       a.click();
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => window.URL.revokeObjectURL(url), 10000);
       document.body.removeChild(a);
     } catch (err: any) {
-      alert('Error generating project files: ' + err.message);
+      setActionError('Error generating project files: ' + (err?.message || 'Unknown error'));
     }
   };
 
@@ -609,6 +628,22 @@ export const AppWizard: React.FC<AppWizardProps> = ({
           </button>
         </div>
       </div>
+
+      {actionError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-medium flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+            <span>{actionError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="text-rose-500 hover:text-rose-700 dark:hover:text-rose-200 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Stepper Navigation */}
       <div className="bg-white dark:bg-slate-900 rounded-2xl p-4 border border-slate-200 dark:border-slate-800 shadow-sm overflow-x-auto">
@@ -1739,37 +1774,40 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                     <button
                       type="button"
                       id="wizard-build-android-btn"
+                      disabled={saving}
                       onClick={async () => {
                         const saved = await handleSave();
                         if (saved) onStartBuild(saved.id, 'android', project.androidConfig?.format);
                       }}
-                      className="p-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-md shadow-indigo-600/20 transition-all text-center"
+                      className="p-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-md shadow-indigo-600/20 transition-all text-center disabled:opacity-60 cursor-pointer"
                     >
-                      Build Android ({project.androidConfig?.format === 'both' ? 'APK + AAB' : project.androidConfig?.format?.toUpperCase()})
+                      {saving ? 'Creating App...' : `Build Android (${project.androidConfig?.format === 'both' ? 'APK + AAB' : project.androidConfig?.format?.toUpperCase()})`}
                     </button>
 
                     <button
                       type="button"
                       id="wizard-build-ios-btn"
+                      disabled={saving}
                       onClick={async () => {
                         const saved = await handleSave();
                         if (saved) onStartBuild(saved.id, 'ios', 'ios_project');
                       }}
-                      className="p-3 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white font-semibold text-xs shadow-sm transition-all text-center"
+                      className="p-3 rounded-xl bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 text-white font-semibold text-xs shadow-sm transition-all text-center disabled:opacity-60 cursor-pointer"
                     >
-                      Build iOS (Xcode / Swift)
+                      {saving ? 'Creating App...' : 'Build iOS (Xcode / Swift)'}
                     </button>
 
                     <button
                       type="button"
                       id="wizard-build-both-btn"
+                      disabled={saving}
                       onClick={async () => {
                         const saved = await handleSave();
                         if (saved) onStartBuild(saved.id, 'both');
                       }}
-                      className="p-3 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 text-white font-semibold text-xs shadow-md transition-all text-center"
+                      className="p-3 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 text-white font-semibold text-xs shadow-md transition-all text-center disabled:opacity-60 cursor-pointer"
                     >
-                      Build Both (Android &amp; iOS)
+                      {saving ? 'Creating App...' : 'Build Both (Android & iOS)'}
                     </button>
                   </div>
                 </div>
@@ -1908,15 +1946,16 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                         type="button"
                         id="quick-download-apk-btn"
                         onClick={async () => {
-                          const saved = await handleSave();
-                          const targetProj = (saved || project) as AppProject;
+                          setActionError(null);
                           setDownloadingQuickApk(true);
                           try {
+                            const saved = project.id ? project : await handleSave();
+                            const targetProj = (saved || project) as AppProject;
                             await downloadProjectPackage(targetProj, 'apk');
                             setQuickDownloadSuccess(true);
                             setTimeout(() => setQuickDownloadSuccess(false), 5000);
                           } catch (err: any) {
-                            alert('Download failed: ' + (err.message || 'Unknown error'));
+                            setActionError('Download failed: ' + (err?.message || 'Unknown error'));
                           } finally {
                             setDownloadingQuickApk(false);
                           }
@@ -1953,9 +1992,14 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                         <a
                           href={getProjectDownloadUrl((project || { appName: 'app' }) as AppProject, 'apk')}
                           download={`${(project.appName || 'app').toLowerCase().replace(/[^a-z0-9_-]/g, '_')}-v${project.androidConfig?.versionName || '1.0.0'}.apk`}
-                          onClick={(e) => {
+                          onClick={async (e) => {
                             e.preventDefault();
-                            downloadProjectPackage(project as AppProject, 'apk');
+                            setActionError(null);
+                            try {
+                              await downloadProjectPackage(project as AppProject, 'apk');
+                            } catch (err: any) {
+                              setActionError('Download failed: ' + (err?.message || 'Unknown error'));
+                            }
                           }}
                           className="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 font-medium"
                         >
@@ -2052,14 +2096,19 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                 <button
                   type="button"
                   id="wizard-complete-btn"
+                  disabled={saving}
                   onClick={async () => {
                     const saved = await handleSave();
                     if (saved) setCurrentStep(7);
                   }}
-                  className="px-6 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-md shadow-emerald-600/20 transition-all flex items-center gap-2 cursor-pointer"
+                  className="px-6 py-2.5 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-md shadow-emerald-600/20 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-60"
                 >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Create App &amp; View Result</span>
+                  {saving ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="w-4 h-4" />
+                  )}
+                  <span>{saving ? 'Creating App...' : 'Create App & View Result'}</span>
                 </button>
               ) : (
                 <button

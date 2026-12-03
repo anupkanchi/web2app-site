@@ -32,7 +32,21 @@ function decodeBase64PngDataUrl(dataUrl?: string): Uint8Array | null {
   }
 }
 
-function loadImageElement(src: string, timeoutMs = 4500): Promise<HTMLImageElement | null> {
+async function fetchWithTimeout(
+  input: string,
+  init: RequestInit = {},
+  timeoutMs = 8000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}
+
+function loadImageElement(src: string, timeoutMs = 2500): Promise<HTMLImageElement | null> {
   if (typeof Image === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
     const img = new Image();
@@ -172,7 +186,15 @@ export async function generateApkBlob(
   const orientation = project?.androidConfig?.orientation || 'portrait';
   const splashBgColor = project?.splashScreen?.bgColor || '#4F46E5';
 
-  const resolvedIcons = await resolveProjectIconPngs(project?.iconUrl, 192);
+  let resolvedIcons: { squareBytes: Uint8Array | null; roundBytes: Uint8Array | null } = {
+    squareBytes: null,
+    roundBytes: null,
+  };
+  try {
+    resolvedIcons = await resolveProjectIconPngs(project?.iconUrl, 192);
+  } catch {
+    resolvedIcons = { squareBytes: null, roundBytes: null };
+  }
 
   const apkBytes = await buildClientSignedAndroidApk({
     appName,
@@ -207,7 +229,15 @@ export async function generateAabBlob(
   const appName = build.appName || project?.appName || 'Web2App Application';
   const url = project?.websiteUrl || 'https://web2app.site';
   const version = build.version || '1.0.0';
-  const resolvedIcons = await resolveProjectIconPngs(project?.iconUrl, 192);
+  let resolvedIcons: { squareBytes: Uint8Array | null; roundBytes: Uint8Array | null } = {
+    squareBytes: null,
+    roundBytes: null,
+  };
+  try {
+    resolvedIcons = await resolveProjectIconPngs(project?.iconUrl, 192);
+  } catch {
+    resolvedIcons = { squareBytes: null, roundBytes: null };
+  }
 
   zip.file(
     'BundleConfig.pb',
@@ -277,7 +307,7 @@ export async function downloadBuildArtifact(
 ): Promise<void> {
   const downloadUrl = apiUrl(art.downloadUrl || `/api/builds/${build.id}/download/${art.name}`);
   try {
-    const res = await fetch(downloadUrl, { credentials: 'include' });
+    const res = await fetchWithTimeout(downloadUrl, { credentials: 'include' }, 8000);
     const contentType = (res.headers.get('content-type') || '').toLowerCase();
     if (res.ok && !contentType.includes('text/html')) {
       const blob = await res.blob();
@@ -342,7 +372,7 @@ export function triggerDownloadBlob(blob: Blob, filename: string): void {
       if (link.parentNode) {
         link.parentNode.removeChild(link);
       }
-    }, 4000);
+    }, 15000);
   } catch (err) {
     console.error('triggerDownloadBlob failed:', err);
   }
@@ -448,7 +478,18 @@ export async function downloadProjectPackage(
   else if (format === 'ios') filename = `${safeName}-iOS-Xcode-v${version}.zip`;
 
   // Normalize custom icon into PNG data URLs first so both server & client embed real PNGs
-  const normalizedIcons = await resolveProjectIconPngs(project.iconUrl, 192);
+  let normalizedIcons: {
+    squareDataUrl?: string;
+    roundDataUrl?: string;
+    squareBytes: Uint8Array | null;
+    roundBytes: Uint8Array | null;
+  } = { squareBytes: null, roundBytes: null };
+  try {
+    normalizedIcons = await resolveProjectIconPngs(project.iconUrl, 192);
+  } catch {
+    normalizedIcons = { squareBytes: null, roundBytes: null };
+  }
+
   const preparedProject: AppProject & { iconRoundUrl?: string } = {
     ...project,
     iconUrl: normalizedIcons.squareDataUrl || project.iconUrl,
@@ -457,12 +498,16 @@ export async function downloadProjectPackage(
 
   // 1. Primary: POST full project configuration to server for compiled & v1/v2/v3-signed packaging
   try {
-    const postRes = await fetch(apiUrl('/api/projects/download-direct'), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-      credentials: 'include',
-      body: JSON.stringify({ project: preparedProject, format }),
-    });
+    const postRes = await fetchWithTimeout(
+      apiUrl('/api/projects/download-direct'),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'include',
+        body: JSON.stringify({ project: preparedProject, format }),
+      },
+      8000
+    );
     const contentType = (postRes.headers.get('content-type') || '').toLowerCase();
     if (postRes.ok && !contentType.includes('text/html')) {
       const blob = await postRes.blob();
@@ -480,7 +525,7 @@ export async function downloadProjectPackage(
   if (!normalizedIcons.squareBytes) {
     const serverUrl = apiUrl(getProjectDownloadUrl(preparedProject, format));
     try {
-      const res = await fetch(serverUrl, { credentials: 'include' });
+      const res = await fetchWithTimeout(serverUrl, { credentials: 'include' }, 5000);
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
         const blob = await res.blob();

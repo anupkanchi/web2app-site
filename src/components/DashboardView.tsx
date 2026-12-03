@@ -51,6 +51,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [selectedDownloadProject, setSelectedDownloadProject] = useState<AppProject | null>(null);
   const [selectedUpdateProject, setSelectedUpdateProject] = useState<AppProject | null>(null);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
 
   const filteredProjects = projects
     .filter((p) => {
@@ -65,10 +66,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       if (sortBy === 'name') {
         return a.appName.localeCompare(b.appName);
       }
-      return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+      const dateA = new Date(a.lastModified || (a as any).updatedAt || a.createdAt || 0).getTime();
+      const dateB = new Date(b.lastModified || (b as any).updatedAt || b.createdAt || 0).getTime();
+      return dateB - dateA;
     });
 
   const handleDownloadZip = async (project: AppProject) => {
+    setDashboardError(null);
     try {
       const blob = await createProjectZip(project, project.targetPlatform);
       const url = window.URL.createObjectURL(blob);
@@ -77,15 +81,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       a.download = `${project.appName.replace(/[^a-zA-Z0-9]/g, '_')}_native_project.zip`;
       document.body.appendChild(a);
       a.click();
-      window.URL.revokeObjectURL(url);
+      setTimeout(() => window.URL.revokeObjectURL(url), 10000);
       document.body.removeChild(a);
     } catch (err: any) {
-      alert('Failed to generate archive: ' + err.message);
+      setDashboardError('Failed to generate archive: ' + (err?.message || 'Unknown error'));
     }
   };
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+      {dashboardError && (
+        <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            <span>{dashboardError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDashboardError(null)}
+            className="text-rose-600 hover:underline font-semibold cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
@@ -291,7 +310,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <span>Updated</span>
                       <span className="flex items-center gap-1">
                         <Clock className="w-3 h-3" />
-                        {new Date(proj.updatedAt).toLocaleDateString()}
+                        {new Date(proj.lastModified || (proj as any).updatedAt || proj.createdAt).toLocaleDateString()}
                       </span>
                     </div>
                   </div>

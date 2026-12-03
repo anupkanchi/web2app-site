@@ -43,6 +43,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
   const [urlError, setUrlError] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [downloadingApk, setDownloadingApk] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
   const parseAndNormalizeInput = (raw: string): string | null => {
@@ -121,6 +122,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
     const targetUrl = typedNormalized || previewUrl;
     const derivedName = typedNormalized ? deriveWebsiteName(typedNormalized) || 'Web2App' : previewAppName || 'Web2App';
     setDownloadingApk(true);
+    setDownloadError(null);
     try {
       const quickProject = {
         id: 'quick_apk',
@@ -179,6 +181,8 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
         lastModified: new Date().toISOString(),
       } as AppProject;
       await downloadProjectPackage(quickProject, 'apk');
+    } catch (err: any) {
+      setDownloadError(err?.message || 'Could not generate APK right now. Please try again.');
     } finally {
       setDownloadingApk(false);
     }
@@ -347,6 +351,13 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                 </button>
               </div>
             </div>
+
+            {downloadError && (
+              <div className="w-full mt-3 px-3 py-2 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                <span>{downloadError}</span>
+              </div>
+            )}
           </div>
         </div>
       </section>

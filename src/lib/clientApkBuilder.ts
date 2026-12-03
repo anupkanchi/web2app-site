@@ -125,21 +125,38 @@ async function sha256(data: Uint8Array): Promise<Uint8Array> {
 }
 
 async function deflateRawIfSupported(data: Uint8Array): Promise<{ compressed: Uint8Array; method: number }> {
-  if (typeof CompressionStream === 'undefined') {
+  if (typeof CompressionStream === 'undefined' || data.length === 0) {
     return { compressed: data, method: 0 };
   }
+  let writer: WritableStreamDefaultWriter<Uint8Array<ArrayBuffer>> | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const cs = new CompressionStream('deflate-raw');
-    const writer = cs.writable.getWriter();
-    await writer.write(toArrayBufferU8(data));
-    await writer.close();
-    const out = await new Response(cs.readable).arrayBuffer();
+    writer = cs.writable.getWriter();
+    // Drain readable concurrently with write/close to avoid TransformStream backpressure deadlock (>64KB)
+    const readPromise = new Response(cs.readable).arrayBuffer();
+    const writePromise = (async () => {
+      await writer!.write(toArrayBufferU8(data));
+      await writer!.close();
+    })();
+    const out = await Promise.race([
+      Promise.all([readPromise, writePromise]).then(([buf]) => buf),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('deflate-raw timeout')), 1500);
+      }),
+    ]);
     const compressed = new Uint8Array(out);
-    if (compressed.length < data.length) {
+    if (compressed.length > 0 && compressed.length < data.length) {
       return { compressed, method: 8 };
     }
   } catch {
-    // fallback to STORE
+    try {
+      writer?.abort().catch(() => {});
+    } catch {
+      // ignore
+    }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
   return { compressed: data, method: 0 };
 }
@@ -404,16 +421,36 @@ function pngChunk(type: string, data: Uint8Array): Uint8Array {
 }
 
 async function zlibDeflateForPng(raw: Uint8Array): Promise<Uint8Array> {
-  if (typeof CompressionStream !== 'undefined') {
+  if (typeof CompressionStream !== 'undefined' && raw.length > 0) {
+    let writer: WritableStreamDefaultWriter<Uint8Array<ArrayBuffer>> | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const cs = new CompressionStream('deflate');
-      const writer = cs.writable.getWriter();
-      await writer.write(toArrayBufferU8(raw));
-      await writer.close();
-      const out = await new Response(cs.readable).arrayBuffer();
-      return new Uint8Array(out);
+      writer = cs.writable.getWriter();
+      // Start reading BEFORE writing/closing so 147KB+ PNG buffers never deadlock TransformStream
+      const readPromise = new Response(cs.readable).arrayBuffer();
+      const writePromise = (async () => {
+        await writer!.write(toArrayBufferU8(raw));
+        await writer!.close();
+      })();
+      const out = await Promise.race([
+        Promise.all([readPromise, writePromise]).then(([buf]) => buf),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('png deflate timeout')), 1500);
+        }),
+      ]);
+      const deflated = new Uint8Array(out);
+      if (deflated.length > 8) {
+        return deflated;
+      }
     } catch {
-      // fallback to uncompressed zlib blocks
+      try {
+        writer?.abort().catch(() => {});
+      } catch {
+        // ignore
+      }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 
@@ -582,7 +619,8 @@ function encodeBinaryAndroidManifest(cfg: ClientApkBuildConfig): Uint8Array {
   const versionName = cfg.versionName || '1.0.0';
   const minSdk = Math.max(21, Math.min(35, cfg.minSdk || 24));
   const targetSdk = Math.max(minSdk, Math.min(35, cfg.targetSdk || 35));
-  const orientationInt = cfg.orientation === 'landscape' ? 0 : cfg.orientation === 'auto' ? -1 : 1;
+  const orientationInt =
+    cfg.orientation === 'landscape' ? 0 : cfg.orientation === 'auto' || cfg.orientation === 'both' ? -1 : 1;
   const allowCleartext = /^http:\/\//i.test(cfg.websiteUrl || '') ? 0xffffffff : 0x00000000;
 
   const permissions = ['android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE'];

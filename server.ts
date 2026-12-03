@@ -543,6 +543,16 @@ export function loadDb() {
             }
           });
         }
+        if (Array.isArray(parsed.db.builds)) {
+          parsed.db.builds.forEach((loadedBuild: BuildJob) => {
+            const idx = db.builds.findIndex((b) => b.id === loadedBuild.id);
+            if (idx >= 0) {
+              db.builds[idx] = loadedBuild;
+            } else {
+              db.builds.push(loadedBuild);
+            }
+          });
+        }
       }
       if (Array.isArray(parsed?.sessions)) {
         parsed.sessions.forEach(([token, userId]: [string, string]) => {
@@ -676,6 +686,56 @@ function getAuthenticatedUser(req: Request): UserProfile | null {
     return null;
   }
   return user;
+}
+
+async function resolveAuthenticatedUser(req: Request): Promise<UserProfile | null> {
+  const localUser = getAuthenticatedUser(req);
+  if (localUser) return localUser;
+
+  const authHeader = req.headers.authorization;
+  const token = authHeader ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+  if (!token || token.startsWith('w2a.')) return null;
+
+  try {
+    const { data, error } = await supabaseServer.auth.getUser(token);
+    if (error || !data?.user?.email) return null;
+    const sbUser = data.user;
+    const cleanEmail = String(sbUser.email).trim().toLowerCase();
+    const isSuperAdmin = cleanEmail === 'anupkanchi@gmail.com';
+    let user = db.users.find((u) => u.email.toLowerCase() === cleanEmail) || null;
+    if (!user) {
+      const verifiedName =
+        sbUser.user_metadata?.full_name ||
+        sbUser.user_metadata?.name ||
+        cleanEmail.split('@')[0];
+      const verifiedAvatar =
+        sbUser.user_metadata?.avatar_url ||
+        sbUser.user_metadata?.picture ||
+        undefined;
+      user = {
+        id: isSuperAdmin ? 'usr_superadmin' : `usr_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
+        name: String(verifiedName),
+        email: cleanEmail,
+        role: isSuperAdmin ? 'super_admin' : 'user',
+        plan: isSuperAdmin ? 'business' : 'free',
+        status: 'active',
+        twoFactorEnabled: false,
+        emailVerified: true,
+        avatarUrl:
+          verifiedAvatar || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(String(verifiedName))}`,
+        createdAt: new Date().toISOString(),
+        lastLogin: new Date().toISOString(),
+      };
+      db.users.push(user);
+      saveDb();
+    } else if (user.status === 'suspended' || user.status === 'banned') {
+      return null;
+    }
+    activeSessions.set(token, user.id);
+    return user;
+  } catch {
+    return null;
+  }
 }
 
 function requireAdmin(req: Request, res: Response, allowedRoles: UserRole[] = ['super_admin', 'admin', 'moderator']): UserProfile | null {
@@ -1261,8 +1321,8 @@ app.post('/api/auth/reset-password', (req: Request, res: Response) => {
   });
 });
 
-app.get('/api/auth/me', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.get('/api/auth/me', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) {
     return res.status(401).json({ error: 'Unauthorized. Please log in.' });
   }
@@ -1651,8 +1711,8 @@ app.get('/api/webview-proxy', async (req: Request, res: Response) => {
 // -------------------------------------------------------------
 // Projects API (CRUD + Moderation Integration)
 // -------------------------------------------------------------
-app.get('/api/projects', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.get('/api/projects', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   // Auto-approval: ensure user projects are approved without admin gating
@@ -1669,8 +1729,8 @@ app.get('/api/projects', (req: Request, res: Response) => {
   return res.json({ projects: userProjects });
 });
 
-app.get('/api/projects/:id', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.get('/api/projects/:id', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   const project = db.projects.find((p) => p.id === req.params.id);
@@ -1682,19 +1742,35 @@ app.get('/api/projects/:id', (req: Request, res: Response) => {
   return res.json({ project });
 });
 
-app.post('/api/projects', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.post('/api/projects', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
-  const data = req.body;
-  if (!data.appName || !data.websiteUrl) {
+  const data = req.body || {};
+  let rawUrl = String(data.websiteUrl || '').trim();
+  if (rawUrl && !/^https?:\/\//i.test(rawUrl)) {
+    rawUrl = `https://${rawUrl}`;
+  }
+  let cleanAppName = String(data.appName || '').trim();
+  if (!cleanAppName && rawUrl) {
+    try {
+      const hostParts = new URL(rawUrl).hostname.replace(/^www\./i, '').split('.');
+      const base = hostParts[0] || 'MobileApp';
+      cleanAppName = base.charAt(0).toUpperCase() + base.slice(1);
+    } catch {
+      cleanAppName = 'My Mobile App';
+    }
+  }
+  if (!cleanAppName || !rawUrl) {
     return res.status(400).json({ error: 'App name and website URL are required' });
   }
 
   // Automatic security assessment
-  const isHttps = data.websiteUrl.toLowerCase().startsWith('https://');
+  const isHttps = rawUrl.toLowerCase().startsWith('https://');
   const suspiciousKeywords = ['phish', 'crypto-bonus', 'free-btc', 'hack', 'crack', 'giveaway'];
-  const flags = suspiciousKeywords.filter((k) => data.websiteUrl.toLowerCase().includes(k) || (data.appName || '').toLowerCase().includes(k));
+  const flags = suspiciousKeywords.filter(
+    (k) => rawUrl.toLowerCase().includes(k) || cleanAppName.toLowerCase().includes(k)
+  );
   const excessivePerms = !!(data.permissions?.camera && data.permissions?.microphone && data.permissions?.location && data.permissions?.storage);
 
   const automatedCheck = {
@@ -1717,8 +1793,8 @@ app.post('/api/projects', (req: Request, res: Response) => {
     id: `proj_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
     userId: user.id,
     userEmail: user.email,
-    appName: data.appName.trim(),
-    websiteUrl: data.websiteUrl.trim(),
+    appName: cleanAppName,
+    websiteUrl: rawUrl,
     shortDescription: data.shortDescription || '',
     developerName: data.developerName || 'web2app.site',
     targetPlatform: data.targetPlatform || 'both',
@@ -1727,10 +1803,10 @@ app.post('/api/projects', (req: Request, res: Response) => {
       bgColor: '#0F172A',
       durationSeconds: 2,
       mode: 'dark',
-      titleText: data.appName,
+      titleText: cleanAppName,
     },
     androidConfig: data.androidConfig || {
-      packageName: `com.company.${data.appName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'mobile'}`,
+      packageName: `com.company.${cleanAppName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'mobile'}`,
       versionName: '1.0.0',
       versionCode: 1,
       minSdk: 24,
@@ -1791,12 +1867,13 @@ app.post('/api/projects', (req: Request, res: Response) => {
     read: false,
     createdAt: new Date().toISOString(),
   });
+  saveDb();
 
   return res.status(201).json({ project: newProject });
 });
 
-app.put('/api/projects/:id', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.put('/api/projects/:id', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   const index = db.projects.findIndex((p) => p.id === req.params.id);
@@ -1820,11 +1897,12 @@ app.put('/api/projects/:id', (req: Request, res: Response) => {
   };
 
   db.projects[index] = updated;
+  saveDb();
   return res.json({ project: updated });
 });
 
-app.delete('/api/projects/:id', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.delete('/api/projects/:id', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   const index = db.projects.findIndex((p) => p.id === req.params.id);
@@ -1845,8 +1923,8 @@ app.delete('/api/projects/:id', (req: Request, res: Response) => {
   return res.json({ ok: true, deletedId: deleted.id });
 });
 
-app.post('/api/projects/:id/duplicate', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.post('/api/projects/:id/duplicate', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   const project = db.projects.find((p) => p.id === req.params.id);
@@ -1859,7 +1937,7 @@ app.post('/api/projects/:id/duplicate', (req: Request, res: Response) => {
     ...JSON.parse(JSON.stringify(project)),
     id: `proj_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
     appName: `${project.appName} (Copy)`,
-    reviewStatus: 'draft',
+    reviewStatus: 'approved',
     createdAt: new Date().toISOString(),
     lastModified: new Date().toISOString(),
     status: 'draft',
@@ -1867,6 +1945,7 @@ app.post('/api/projects/:id/duplicate', (req: Request, res: Response) => {
   };
 
   db.projects.unshift(duplicate);
+  saveDb();
   return res.json({ project: duplicate });
 });
 
@@ -2053,14 +2132,15 @@ function startBuildWorker(job: BuildJob, project: AppProject) {
         createdAt: new Date().toISOString(),
         link: '/builds',
       });
+      saveDb();
     }
   }, 2200);
 
   activeBuildIntervals.set(job.id, interval);
 }
 
-app.get('/api/builds', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.get('/api/builds', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   const { projectId } = req.query;
@@ -2071,8 +2151,8 @@ app.get('/api/builds', (req: Request, res: Response) => {
   return res.json({ builds });
 });
 
-app.get('/api/builds/:id', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.get('/api/builds/:id', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   const build = db.builds.find((b) => b.id === req.params.id);
@@ -2084,8 +2164,8 @@ app.get('/api/builds/:id', (req: Request, res: Response) => {
   return res.json({ build });
 });
 
-app.post('/api/builds', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.post('/api/builds', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   const { projectId, platform, format } = req.body;
@@ -2157,6 +2237,7 @@ app.post('/api/builds', (req: Request, res: Response) => {
     createdAt: new Date().toISOString(),
     link: '/builds',
   });
+  saveDb();
 
   return res.status(201).json({ build: newJob });
 });
@@ -2558,16 +2639,16 @@ app.all(['/api/projects/download', '/api/projects/download-direct'], async (req:
 });
 
 // Notifications
-app.get('/api/notifications', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.get('/api/notifications', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   const notifications = db.notifications.filter((n) => n.userId === user.id);
   return res.json({ notifications });
 });
 
-app.post('/api/notifications/mark-read', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.post('/api/notifications/mark-read', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   db.notifications.forEach((n) => {
@@ -2576,8 +2657,8 @@ app.post('/api/notifications/mark-read', (req: Request, res: Response) => {
   return res.json({ ok: true });
 });
 
-app.post('/api/notifications/clear', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.post('/api/notifications/clear', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   db.notifications = db.notifications.filter((n) => n.userId !== user.id);

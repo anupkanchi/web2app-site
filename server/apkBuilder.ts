@@ -501,7 +501,8 @@ export function encodeBinaryAndroidManifest(cfg: ApkBuildConfig): Buffer {
   const versionName = cfg.versionName || '1.0.0';
   const minSdk = Math.max(21, Math.min(35, cfg.minSdk || 24));
   const targetSdk = Math.max(minSdk, Math.min(35, cfg.targetSdk || 35));
-  const orientationInt = cfg.orientation === 'landscape' ? 0 : cfg.orientation === 'auto' ? -1 : 1;
+  const orientationInt =
+    cfg.orientation === 'landscape' ? 0 : cfg.orientation === 'auto' || cfg.orientation === 'both' ? -1 : 1;
   const allowCleartext = /^http:\/\//i.test(cfg.websiteUrl || '') ? 0xffffffff : 0x00000000;
 
   const permissions = ['android.permission.INTERNET', 'android.permission.ACCESS_NETWORK_STATE'];

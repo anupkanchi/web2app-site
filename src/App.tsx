@@ -38,6 +38,7 @@ export default function App() {
     status: 'downloading' | 'ready' | 'error';
     error?: string;
   } | null>(null);
+  const [appError, setAppError] = useState<string | null>(null);
 
   useEffect(() => {
     pendingConvertUrlRef.current = pendingConvertUrl;
@@ -399,8 +400,10 @@ export default function App() {
   // Auth Actions
   const handleAuthSuccess = (user: UserProfile) => {
     setCurrentUser(user);
+    setAppError(null);
     if (pendingConvertUrl) {
       const target = pendingConvertUrl;
+      pendingConvertUrlRef.current = null;
       setPendingConvertUrl(null);
       setEditingProject(createPresetDraftProject(target));
       setActiveTab('wizard');
@@ -419,7 +422,9 @@ export default function App() {
     }
     await api.logout();
     setCurrentUser(null);
+    pendingConvertUrlRef.current = null;
     setPendingConvertUrl(null);
+    setAppError(null);
     setActiveTab('landing');
     setProjects([]);
     setBuilds([]);
@@ -427,6 +432,7 @@ export default function App() {
 
   // App Creation & Editing
   const handleStartNewApp = (presetUrl?: string) => {
+    setAppError(null);
     if (!currentUser) {
       setPendingConvertUrl(presetUrl || null);
       setAuthModalMode('login');
@@ -438,21 +444,24 @@ export default function App() {
   };
 
   const handleEditApp = (project: AppProject) => {
+    setAppError(null);
     setEditingProject(project);
     setActiveTab('wizard');
   };
 
   const handleDeleteApp = async (projectId: string) => {
+    setAppError(null);
     try {
       await api.deleteProject(projectId);
       setProjects((prev) => prev.filter((p) => p.id !== projectId));
     } catch (err: any) {
-      alert('Failed to delete project: ' + err.message);
+      setAppError('Failed to delete project: ' + (err?.message || 'Unknown error'));
     }
   };
 
   // Build Actions
   const handleStartBuild = async (projectId: string, platform: Platform, format?: BuildFormat) => {
+    setAppError(null);
     try {
       const job = await api.startBuild(projectId, platform, format);
       setActiveBuildId(job.id);
@@ -460,7 +469,7 @@ export default function App() {
       refreshProjects();
       refreshBuilds();
     } catch (err: any) {
-      alert('Error initiating build pipeline: ' + err.message);
+      setAppError('Error initiating build pipeline: ' + (err?.message || 'Unknown error'));
     }
   };
 
@@ -555,6 +564,21 @@ export default function App() {
                 <X className="w-4 h-4" />
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {appError && (
+        <div className="bg-rose-50 dark:bg-rose-950/80 border-b border-rose-200 dark:border-rose-800 px-4 py-3 text-xs text-rose-700 dark:text-rose-200">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
+            <span className="font-medium">{appError}</span>
+            <button
+              type="button"
+              onClick={() => setAppError(null)}
+              className="text-rose-600 dark:text-rose-300 hover:underline font-semibold cursor-pointer shrink-0"
+            >
+              Dismiss
+            </button>
           </div>
         </div>
       )}

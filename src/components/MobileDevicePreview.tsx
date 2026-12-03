@@ -77,6 +77,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [qrCopied, setQrCopied] = useState(false);
   const [downloadingApk, setDownloadingApk] = useState(false);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
@@ -160,8 +161,11 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
 
   const handleDirectApkDownload = async () => {
     setDownloadingApk(true);
+    setDownloadError(null);
     try {
       await downloadProjectPackage(previewProject, 'apk');
+    } catch (err: any) {
+      setDownloadError(err?.message || 'APK download failed. Please try again.');
     } finally {
       setDownloadingApk(false);
     }
@@ -491,6 +495,12 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
                 Hide
               </button>
             </div>
+            {downloadError && (
+              <div className="mt-2 px-2.5 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-[11px] text-rose-700 dark:text-rose-300 flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                <span>{downloadError}</span>
+              </div>
+            )}
           </div>
         </div>
       )}

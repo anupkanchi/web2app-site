@@ -39,6 +39,7 @@ export const BuildQueueView: React.FC<BuildQueueViewProps> = ({
   const [logFilter, setLogFilter] = useState<'all' | 'error' | 'success'>('all');
   const [downloadingArtId, setDownloadingArtId] = useState<string | null>(null);
   const [downloadSuccessId, setDownloadSuccessId] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [projectData, setProjectData] = useState<AppProject | null>(null);
   const logContainerRef = useRef<HTMLDivElement>(null);
 
@@ -59,12 +60,14 @@ export const BuildQueueView: React.FC<BuildQueueViewProps> = ({
   const handleDownloadArtifact = async (art: any) => {
     if (!build) return;
     setDownloadingArtId(art.id);
+    setDownloadError(null);
     try {
       await downloadBuildArtifact(build, art, projectData || undefined);
       setDownloadSuccessId(art.id);
       setTimeout(() => setDownloadSuccessId(null), 3000);
     } catch (err: any) {
       console.error('Download error:', err);
+      setDownloadError(err?.message || 'Failed to download build artifact. Please try again.');
     } finally {
       setDownloadingArtId(null);
     }
@@ -309,6 +312,13 @@ export const BuildQueueView: React.FC<BuildQueueViewProps> = ({
               </p>
             </div>
           </div>
+
+          {downloadError && (
+            <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-300 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{downloadError}</span>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {build.artifacts.map((art) => (

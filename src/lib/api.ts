@@ -61,10 +61,77 @@ function buildProfileFromSupabaseUser(sbUser: any): UserProfile {
   };
 }
 
+const LOCAL_PROJECTS_KEY = 'web2app_local_projects';
+const LOCAL_BUILDS_KEY = 'web2app_local_builds';
+
+function loadLocalProjects(): AppProject[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_PROJECTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistLocalProjects(projects: AppProject[]) {
+  try {
+    localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(projects));
+  } catch {
+    // Handle QuotaExceededError by stripping large data-URI icons from older cached entries in storage
+    try {
+      const compact = projects.map((p, idx) =>
+        idx > 0 && p.iconUrl && p.iconUrl.length > 150000 ? { ...p, iconUrl: '' } : p
+      );
+      localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(compact));
+    } catch {
+      try {
+        const minimal = projects.map((p) =>
+          p.iconUrl && p.iconUrl.length > 50000 ? { ...p, iconUrl: '' } : p
+        );
+        localStorage.setItem(LOCAL_PROJECTS_KEY, JSON.stringify(minimal));
+      } catch {
+        // ignore storage quota errors; in-memory cache still holds full data
+      }
+    }
+  }
+}
+
+function loadLocalBuilds(): BuildJob[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_BUILDS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistLocalBuilds(builds: BuildJob[]) {
+  try {
+    localStorage.setItem(LOCAL_BUILDS_KEY, JSON.stringify(builds));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+async function safeSupabaseSync<T>(op: PromiseLike<T>, timeoutMs = 2500): Promise<T | null> {
+  try {
+    return await Promise.race([
+      Promise.resolve(op),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs)),
+    ]);
+  } catch {
+    return null;
+  }
+}
+
 let memoryToken: string | null = null;
 let memoryUser: UserProfile | null = null;
-let localProjectsCache: AppProject[] = [];
-let localBuildsCache: BuildJob[] = [];
+let localProjectsCache: AppProject[] = loadLocalProjects();
+let localBuildsCache: BuildJob[] = loadLocalBuilds();
 
 export function getStoredToken(): string | null {
   return memoryToken;
@@ -93,7 +160,7 @@ export function setCachedUser(user: UserProfile) {
   memoryUser = user;
 }
 
-async function fetchWithAuth(url: string, options: RequestInit = {}): Promise<Response> {
+async function fetchWithAuth(url: string, options: RequestInit = {}, timeoutMs = 10000): Promise<Response> {
   const token = getStoredToken();
   const headers = new Headers(options.headers || {});
   headers.set('X-Requested-With', 'XMLHttpRequest');
@@ -104,7 +171,26 @@ async function fetchWithAuth(url: string, options: RequestInit = {}): Promise<Re
     headers.set('Content-Type', 'application/json');
   }
 
-  return await fetch(apiUrl(url), { ...options, headers, credentials: 'include' });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (options.signal) {
+    if (options.signal.aborted) {
+      controller.abort();
+    } else {
+      options.signal.addEventListener('abort', () => controller.abort(), { once: true });
+    }
+  }
+
+  try {
+    return await fetch(apiUrl(url), {
+      ...options,
+      headers,
+      credentials: 'include',
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function parseJsonResponse<T = any>(res: Response, fallbackError = 'Request failed'): Promise<T> {
@@ -1037,10 +1123,14 @@ export const api = {
       // ignore backend absence on static hosting
     }
 
-    // Fallback to active Supabase session
+    // Fallback to active Supabase session and sync with backend if available
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.user && session?.access_token) {
+        const synced = await this.syncSupabaseUser(session.user, session.access_token);
+        if (synced?.user) {
+          return synced.user;
+        }
         const profile = buildProfileFromSupabaseUser(session.user);
         setStoredToken(session.access_token);
         setCachedUser(profile);
@@ -1057,6 +1147,12 @@ export const api = {
   async logout(): Promise<void> {
     localProjectsCache = [];
     localBuildsCache = [];
+    try {
+      localStorage.removeItem(LOCAL_PROJECTS_KEY);
+      localStorage.removeItem(LOCAL_BUILDS_KEY);
+    } catch {
+      // ignore
+    }
     try {
       await supabase.auth.signOut();
     } catch {
@@ -1117,6 +1213,20 @@ export const api = {
   // -------------------------------------------------------------
   // User Projects with Supabase Queries & Storage
   // -------------------------------------------------------------
+  async _refreshAuthFromSupabaseIfNeeded(res: Response): Promise<boolean> {
+    if (res.status !== 401) return false;
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.user && session?.access_token) {
+        await this.syncSupabaseUser(session.user, session.access_token);
+        return true;
+      }
+    } catch {
+      // ignore
+    }
+    return false;
+  },
+
   async getProjects(): Promise<AppProject[]> {
     const user = getCachedUser();
 
@@ -1126,13 +1236,14 @@ export const api = {
       if (user && user.role !== 'admin' && user.role !== 'super_admin') {
         query = query.eq('userId', user.id);
       }
-      const { data, error } = await query;
-      if (!error && Array.isArray(data) && data.length > 0) {
-        localProjectsCache = data as AppProject[];
-        return data as AppProject[];
+      const sbResult = await safeSupabaseSync(query, 3000);
+      if (sbResult && !sbResult.error && Array.isArray(sbResult.data) && sbResult.data.length > 0) {
+        localProjectsCache = sbResult.data as AppProject[];
+        persistLocalProjects(localProjectsCache);
+        return sbResult.data as AppProject[];
       }
-      if (error && !isTableMissingError(error)) {
-        console.warn('Supabase projects query notice:', error.message);
+      if (sbResult?.error && !isTableMissingError(sbResult.error)) {
+        console.warn('Supabase projects query notice:', sbResult.error.message);
       }
     } catch (err) {
       console.warn('Supabase query error, falling back to backend API:', err);
@@ -1140,16 +1251,20 @@ export const api = {
 
     // 2. Seamlessly query backend / local store
     try {
-      const res = await fetchWithAuth('/api/projects');
+      let res = await fetchWithAuth('/api/projects');
+      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+        res = await fetchWithAuth('/api/projects');
+      }
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
         const backendData = await parseJsonResponse<{ projects: AppProject[] }>(res, 'Failed to fetch projects');
         const projects = backendData.projects || [];
         localProjectsCache = projects;
+        persistLocalProjects(projects);
 
         // 3. Try to sync projects into Supabase in background
         if (projects.length > 0) {
-          Promise.resolve(supabase.from('projects').upsert(projects)).catch(() => {});
+          safeSupabaseSync(supabase.from('projects').upsert(projects), 2500).catch(() => {});
         }
 
         return projects;
@@ -1159,16 +1274,16 @@ export const api = {
     }
 
     return user && user.role !== 'admin' && user.role !== 'super_admin'
-      ? localProjectsCache.filter((p) => p.userId === user.id)
+      ? localProjectsCache.filter((p) => p.userId === user.id || p.userId === 'usr_local')
       : localProjectsCache;
   },
 
   async getProject(id: string): Promise<AppProject> {
     // 1. Query Supabase
     try {
-      const { data, error } = await supabase.from('projects').select('*').eq('id', id).maybeSingle();
-      if (!error && data) {
-        return data as AppProject;
+      const sbRes = await safeSupabaseSync(supabase.from('projects').select('*').eq('id', id).maybeSingle(), 2500);
+      if (sbRes && !sbRes.error && sbRes.data) {
+        return sbRes.data as AppProject;
       }
     } catch (err) {
       console.warn('Supabase getProject notice:', err);
@@ -1176,7 +1291,10 @@ export const api = {
 
     // 2. Query backend
     try {
-      const res = await fetchWithAuth(`/api/projects/${id}`);
+      let res = await fetchWithAuth(`/api/projects/${id}`);
+      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+        res = await fetchWithAuth(`/api/projects/${id}`);
+      }
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
         const resData = await parseJsonResponse<{ project: AppProject }>(res, 'Project not found');
@@ -1193,41 +1311,69 @@ export const api = {
 
   async createProject(project: Partial<AppProject>): Promise<AppProject> {
     const user = getCachedUser();
+    const websiteUrl = normalizeWebsiteUrlInput(project.websiteUrl || '');
+    let appName = (project.appName || '').trim();
+    if (!appName && websiteUrl) {
+      try {
+        const host = new URL(websiteUrl).hostname.replace(/^www\./i, '');
+        const firstLabel = host.split('.')[0] || 'App';
+        appName = firstLabel.charAt(0).toUpperCase() + firstLabel.slice(1);
+      } catch {
+        appName = 'Web2App Application';
+      }
+    }
+
+    const cleanProjectPayload: Partial<AppProject> = {
+      ...project,
+      appName: appName || 'Web2App Application',
+      websiteUrl: websiteUrl || 'https://web2app.site',
+      userId:
+        project.userId && project.userId !== 'draft' && project.userId !== 'anonymous'
+          ? project.userId
+          : user?.id,
+    };
 
     // 1. Submit to backend API which generates standard packaging configs
     try {
-      const res = await fetchWithAuth('/api/projects', {
+      let res = await fetchWithAuth('/api/projects', {
         method: 'POST',
-        body: JSON.stringify(project),
+        body: JSON.stringify(cleanProjectPayload),
       });
+      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+        res = await fetchWithAuth('/api/projects', {
+          method: 'POST',
+          body: JSON.stringify(cleanProjectPayload),
+        });
+      }
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
         const data = await parseJsonResponse<{ project: AppProject }>(res, 'Failed to create project');
         const created = data.project;
         localProjectsCache = [created, ...localProjectsCache.filter((p) => p.id !== created.id)];
+        persistLocalProjects(localProjectsCache);
 
-        // 2. Persist to Supabase database
-        try {
-          const { error } = await supabase.from('projects').upsert([created]);
-          if (error) {
-            console.warn('Supabase project upsert notice:', error.message);
-          } else {
-            console.info(`Project ${created.id} synced to Supabase (${SUPABASE_PROJECT_ID})`);
-          }
-        } catch (err) {
-          console.warn('Supabase sync notice:', err);
-        }
+        // 2. Non-blocking sync to Supabase database
+        safeSupabaseSync(supabase.from('projects').upsert([created]), 2500).catch(() => {});
 
         return created;
       }
       const rawText = await res.text();
       if (!isBackendUnavailable(res, rawText)) {
-        const parsed = JSON.parse(rawText);
-        throw new Error(parsed.error || parsed.message || 'Failed to create project');
+        try {
+          const parsed = JSON.parse(rawText);
+          throw new Error(parsed.error || parsed.message || 'Failed to create project');
+        } catch (parseErr: any) {
+          if (parseErr instanceof SyntaxError) {
+            throw new Error(`Failed to create project (HTTP ${res.status})`);
+          }
+          throw parseErr;
+        }
       }
     } catch (err: any) {
       const isNetworkOrStaticError =
         !err?.message ||
+        err?.name === 'AbortError' ||
+        err.message.includes('aborted') ||
         err.message.includes('Failed to fetch') ||
         err.message.includes('NetworkError') ||
         err.message.includes('Load failed') ||
@@ -1235,15 +1381,19 @@ export const api = {
       if (!isNetworkOrStaticError) throw err;
     }
 
-    // Static Netlify fallback: assemble full AppProject and sync to Supabase + session cache
+    // Static Netlify fallback: assemble full AppProject and sync to Supabase + localStorage cache
     const now = new Date().toISOString();
-    const websiteUrl = normalizeWebsiteUrlInput(project.websiteUrl || 'https://web2app.site');
+    const resolvedUserId =
+      project.userId && project.userId !== 'draft' && project.userId !== 'anonymous'
+        ? project.userId
+        : user?.id || 'usr_local';
+
     const created: AppProject = {
       id: project.id || `proj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      userId: project.userId || user?.id || 'usr_local',
+      userId: resolvedUserId,
       userEmail: project.userEmail || user?.email,
-      appName: project.appName || 'Web2App Application',
-      websiteUrl,
+      appName: cleanProjectPayload.appName!,
+      websiteUrl: cleanProjectPayload.websiteUrl!,
       shortDescription: project.shortDescription || '',
       developerName: project.developerName || user?.name || 'web2app.site',
       targetPlatform: project.targetPlatform || 'both',
@@ -1252,7 +1402,7 @@ export const api = {
         bgColor: '#0F172A',
         durationSeconds: 2,
         mode: 'dark',
-        titleText: project.appName || '',
+        titleText: cleanProjectPayload.appName!,
       },
       androidConfig: project.androidConfig || {
         packageName: 'com.web2app.app',
@@ -1271,7 +1421,7 @@ export const api = {
       },
       iosConfig: project.iosConfig || {
         bundleId: 'com.web2app.app',
-        appName: project.appName || 'Web2App Application',
+        appName: cleanProjectPayload.appName!,
         version: '1.0.0',
         buildNumber: 1,
         orientation: 'portrait',
@@ -1303,50 +1453,65 @@ export const api = {
       lastModified: now,
     };
 
-    localProjectsCache = [created, ...localProjectsCache];
-    try {
-      await supabase.from('projects').upsert([created]);
-    } catch {
-      // Ignore if table not created yet
-    }
+    localProjectsCache = [created, ...localProjectsCache.filter((p) => p.id !== created.id)];
+    persistLocalProjects(localProjectsCache);
+    safeSupabaseSync(supabase.from('projects').upsert([created]), 2500).catch(() => {});
     return created;
   },
 
   async updateProject(id: string, updates: Partial<AppProject>): Promise<AppProject> {
     const now = new Date().toISOString();
-    // 1. Update on Supabase
-    try {
-      await supabase
+    // 1. Bounded background sync to Supabase
+    safeSupabaseSync(
+      supabase
         .from('projects')
         .update({
           ...updates,
           lastModified: now,
         })
-        .eq('id', id);
-    } catch (err) {
-      console.warn('Supabase update notice:', err);
-    }
+        .eq('id', id),
+      2000
+    ).catch(() => {});
 
     // 2. Update backend API
     try {
-      const res = await fetchWithAuth(`/api/projects/${id}`, {
+      let res = await fetchWithAuth(`/api/projects/${id}`, {
         method: 'PUT',
         body: JSON.stringify(updates),
       });
+      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+        res = await fetchWithAuth(`/api/projects/${id}`, {
+          method: 'PUT',
+          body: JSON.stringify(updates),
+        });
+      }
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
         const data = await parseJsonResponse<{ project: AppProject }>(res, 'Failed to update project');
-        localProjectsCache = localProjectsCache.map((p) => (p.id === id ? data.project : p));
+        localProjectsCache = [
+          data.project,
+          ...localProjectsCache.filter((p) => p.id !== id),
+        ];
+        persistLocalProjects(localProjectsCache);
         return data.project;
       }
       const rawText = await res.text();
       if (!isBackendUnavailable(res, rawText)) {
-        const parsed = JSON.parse(rawText);
-        throw new Error(parsed.error || parsed.message || 'Failed to update project');
+        try {
+          const parsed = JSON.parse(rawText);
+          throw new Error(parsed.error || parsed.message || 'Failed to update project');
+        } catch (parseErr: any) {
+          if (parseErr instanceof SyntaxError) {
+            throw new Error(`Failed to update project (HTTP ${res.status})`);
+          }
+          throw parseErr;
+        }
       }
     } catch (err: any) {
       const isNetworkOrStaticError =
         !err?.message ||
+        err?.name === 'AbortError' ||
+        err.message.includes('aborted') ||
         err.message.includes('Failed to fetch') ||
         err.message.includes('NetworkError') ||
         err.message.includes('Load failed') ||
@@ -1356,24 +1521,27 @@ export const api = {
 
     const existing = localProjectsCache.find((p) => p.id === id) || (await this.getProject(id));
     const merged: AppProject = { ...existing, ...updates, lastModified: now };
-    localProjectsCache = localProjectsCache.map((p) => (p.id === id ? merged : p));
+    localProjectsCache = [merged, ...localProjectsCache.filter((p) => p.id !== id)];
+    persistLocalProjects(localProjectsCache);
     return merged;
   },
 
   async deleteProject(id: string): Promise<void> {
     localProjectsCache = localProjectsCache.filter((p) => p.id !== id);
+    persistLocalProjects(localProjectsCache);
     // 1. Delete from Supabase
-    try {
-      await supabase.from('projects').delete().eq('id', id);
-    } catch (err) {
-      console.warn('Supabase delete notice:', err);
-    }
+    safeSupabaseSync(supabase.from('projects').delete().eq('id', id), 2000).catch(() => {});
 
     // 2. Delete on backend
     try {
-      const res = await fetchWithAuth(`/api/projects/${id}`, {
+      let res = await fetchWithAuth(`/api/projects/${id}`, {
         method: 'DELETE',
       });
+      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+        res = await fetchWithAuth(`/api/projects/${id}`, {
+          method: 'DELETE',
+        });
+      }
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
         await parseJsonResponse<{ success: boolean }>(res, 'Failed to delete project');
@@ -1387,6 +1555,8 @@ export const api = {
     } catch (err: any) {
       const isNetworkOrStaticError =
         !err?.message ||
+        err?.name === 'AbortError' ||
+        err.message.includes('aborted') ||
         err.message.includes('Failed to fetch') ||
         err.message.includes('NetworkError') ||
         err.message.includes('Load failed') ||
@@ -1397,20 +1567,22 @@ export const api = {
 
   async duplicateProject(id: string): Promise<AppProject> {
     try {
-      const res = await fetchWithAuth(`/api/projects/${id}/duplicate`, {
+      let res = await fetchWithAuth(`/api/projects/${id}/duplicate`, {
         method: 'POST',
       });
+      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+        res = await fetchWithAuth(`/api/projects/${id}/duplicate`, {
+          method: 'POST',
+        });
+      }
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
         const data = await parseJsonResponse<{ project: AppProject }>(res, 'Failed to duplicate project');
         const dup = data.project;
         localProjectsCache = [dup, ...localProjectsCache];
+        persistLocalProjects(localProjectsCache);
 
-        try {
-          await supabase.from('projects').upsert([dup]);
-        } catch (err) {
-          console.warn('Supabase duplicate sync notice:', err);
-        }
+        safeSupabaseSync(supabase.from('projects').upsert([dup]), 2500).catch(() => {});
 
         return dup;
       }
@@ -1429,11 +1601,8 @@ export const api = {
       lastBuildId: undefined,
     };
     localProjectsCache = [copy, ...localProjectsCache];
-    try {
-      await supabase.from('projects').upsert([copy]);
-    } catch {
-      // ignore
-    }
+    persistLocalProjects(localProjectsCache);
+    safeSupabaseSync(supabase.from('projects').upsert([copy]), 2500).catch(() => {});
     return copy;
   },
 
@@ -1446,11 +1615,7 @@ export const api = {
     const data = await parseJsonResponse<{ appeal: AppAppeal }>(res, 'Failed to submit appeal');
     const appeal = data.appeal;
 
-    try {
-      await supabase.from('appeals').upsert([appeal]);
-    } catch {
-      // ignore
-    }
+    safeSupabaseSync(supabase.from('appeals').upsert([appeal]), 2000).catch(() => {});
     return appeal;
   },
 
@@ -1462,11 +1627,7 @@ export const api = {
     const data = await parseJsonResponse<{ report: ReportItem }>(res, 'Failed to submit report');
     const report = data.report;
 
-    try {
-      await supabase.from('reports').upsert([report]);
-    } catch {
-      // ignore
-    }
+    safeSupabaseSync(supabase.from('reports').upsert([report]), 2000).catch(() => {});
     return report;
   },
 
@@ -1480,9 +1641,11 @@ export const api = {
       if (projectId) {
         query = query.eq('projectId', projectId);
       }
-      const { data, error } = await query;
-      if (!error && Array.isArray(data) && data.length > 0) {
-        return data as BuildJob[];
+      const sbRes = await safeSupabaseSync(query, 2500);
+      if (sbRes && !sbRes.error && Array.isArray(sbRes.data) && sbRes.data.length > 0) {
+        localBuildsCache = sbRes.data as BuildJob[];
+        persistLocalBuilds(localBuildsCache);
+        return sbRes.data as BuildJob[];
       }
     } catch (err) {
       console.warn('Supabase builds query notice:', err);
@@ -1491,15 +1654,19 @@ export const api = {
     // 2. Query backend builds
     try {
       const url = projectId ? `/api/builds?projectId=${encodeURIComponent(projectId)}` : '/api/builds';
-      const res = await fetchWithAuth(url);
+      let res = await fetchWithAuth(url);
+      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+        res = await fetchWithAuth(url);
+      }
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
         const data = await parseJsonResponse<{ builds: BuildJob[] }>(res, 'Failed to fetch builds');
         const builds = data.builds || [];
         localBuildsCache = builds;
+        persistLocalBuilds(builds);
 
         if (builds.length > 0) {
-          Promise.resolve(supabase.from('builds').upsert(builds)).catch(() => {});
+          safeSupabaseSync(supabase.from('builds').upsert(builds), 2500).catch(() => {});
         }
 
         return builds;
@@ -1514,16 +1681,19 @@ export const api = {
   async getBuild(id: string): Promise<BuildJob> {
     // 1. Check Supabase
     try {
-      const { data, error } = await supabase.from('builds').select('*').eq('id', id).maybeSingle();
-      if (!error && data) {
-        return data as BuildJob;
+      const sbRes = await safeSupabaseSync(supabase.from('builds').select('*').eq('id', id).maybeSingle(), 2500);
+      if (sbRes && !sbRes.error && sbRes.data) {
+        return sbRes.data as BuildJob;
       }
     } catch {
       // ignore
     }
 
     try {
-      const res = await fetchWithAuth(`/api/builds/${id}`);
+      let res = await fetchWithAuth(`/api/builds/${id}`);
+      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+        res = await fetchWithAuth(`/api/builds/${id}`);
+      }
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
         const data = await parseJsonResponse<{ build: BuildJob }>(res, 'Failed to fetch build status');
@@ -1540,33 +1710,45 @@ export const api = {
 
   async startBuild(projectId: string, platform?: Platform, format?: BuildFormat): Promise<BuildJob> {
     try {
-      const res = await fetchWithAuth('/api/builds', {
+      let res = await fetchWithAuth('/api/builds', {
         method: 'POST',
         body: JSON.stringify({ projectId, platform, format }),
       });
+      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+        res = await fetchWithAuth('/api/builds', {
+          method: 'POST',
+          body: JSON.stringify({ projectId, platform, format }),
+        });
+      }
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
         const data = await parseJsonResponse<{ build: BuildJob }>(res, 'Failed to start build job');
         const build = data.build;
         localBuildsCache = [build, ...localBuildsCache.filter((b) => b.id !== build.id)];
+        persistLocalBuilds(localBuildsCache);
 
-        // Sync build record to Supabase
-        try {
-          await supabase.from('builds').upsert([build]);
-        } catch (err) {
-          console.warn('Supabase build sync notice:', err);
-        }
+        // Non-blocking sync build record to Supabase
+        safeSupabaseSync(supabase.from('builds').upsert([build]), 2500).catch(() => {});
 
         return build;
       }
       const rawText = await res.text();
       if (!isBackendUnavailable(res, rawText)) {
-        const parsed = JSON.parse(rawText);
-        throw new Error(parsed.error || parsed.message || 'Failed to start build job');
+        try {
+          const parsed = JSON.parse(rawText);
+          throw new Error(parsed.error || parsed.message || 'Failed to start build job');
+        } catch (parseErr: any) {
+          if (parseErr instanceof SyntaxError) {
+            throw new Error(`Failed to start build job (HTTP ${res.status})`);
+          }
+          throw parseErr;
+        }
       }
     } catch (err: any) {
       const isNetworkOrStaticError =
         !err?.message ||
+        err?.name === 'AbortError' ||
+        err.message.includes('aborted') ||
         err.message.includes('Failed to fetch') ||
         err.message.includes('NetworkError') ||
         err.message.includes('Load failed') ||
@@ -1645,19 +1827,20 @@ export const api = {
     };
 
     localBuildsCache = [build, ...localBuildsCache];
+    persistLocalBuilds(localBuildsCache);
     localProjectsCache = localProjectsCache.map((p) =>
       p.id === project.id ? { ...p, status: 'build_successful', lastBuildId: build.id, lastModified: now } : p
     );
+    persistLocalProjects(localProjectsCache);
 
-    try {
-      await supabase.from('builds').upsert([build]);
-      await supabase
+    safeSupabaseSync(supabase.from('builds').upsert([build]), 2500).catch(() => {});
+    safeSupabaseSync(
+      supabase
         .from('projects')
         .update({ status: 'build_successful', lastBuildId: build.id, lastModified: now })
-        .eq('id', project.id);
-    } catch {
-      // ignore if Supabase tables aren't migrated
-    }
+        .eq('id', project.id),
+      2500
+    ).catch(() => {});
 
     return build;
   },
