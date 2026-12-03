@@ -1,0 +1,590 @@
+import React, { useState, useRef, useEffect } from 'react';
+import QRCode from 'qrcode';
+import {
+  RotateCcw,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+  ZoomIn,
+  ZoomOut,
+  Smartphone,
+  Apple,
+  Wifi,
+  Battery,
+  AlertTriangle,
+  ExternalLink,
+  ChevronLeft,
+  Home,
+  Menu,
+  Shield,
+  Search,
+  ShoppingCart,
+  CheckCircle,
+  X,
+  QrCode,
+  Copy,
+  Check,
+  Download,
+} from 'lucide-react';
+import { UrlValidationResult } from '../types';
+
+interface MobileDevicePreviewProps {
+  url: string;
+  appName: string;
+  targetPlatform?: 'android' | 'ios' | 'both';
+  splashBg?: string;
+  pullToRefresh?: boolean;
+  validationResult?: UrlValidationResult | null;
+  className?: string;
+  onClose?: () => void;
+}
+
+export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
+  url,
+  appName,
+  targetPlatform = 'both',
+  splashBg = '#0F172A',
+  pullToRefresh = true,
+  validationResult,
+  className = '',
+  onClose,
+}) => {
+  const [deviceType, setDeviceType] = useState<'iphone' | 'android'>(
+    targetPlatform === 'android' ? 'android' : 'iphone'
+  );
+  const [isLandscape, setIsLandscape] = useState(false);
+  const [zoom, setZoom] = useState<number>(100);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [iframeLoading, setIframeLoading] = useState(true);
+  const [previewMode, setPreviewMode] = useState<'live' | 'interactive_sim'>('live');
+  const [useProxy, setUseProxy] = useState(true);
+  const [iframeKey, setIframeKey] = useState(1);
+  const [showQrPanel, setShowQrPanel] = useState(false);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [qrCopied, setQrCopied] = useState(false);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+
+  const formattedUrl = url
+    ? /^https?:\/\//i.test(url)
+      ? url
+      : `https://${url}`
+    : 'https://yourwebsite.com';
+
+  const previewSrc = useProxy
+    ? `/api/webview-proxy?url=${encodeURIComponent(formattedUrl)}`
+    : formattedUrl;
+
+  // Generate QR code for instant phone scanning
+  useEffect(() => {
+    let cancelled = false;
+    QRCode.toDataURL(formattedUrl, {
+      width: 240,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: {
+        dark: '#0f172a',
+        light: '#ffffff',
+      },
+    })
+      .then((dataUrl) => {
+        if (!cancelled) setQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [formattedUrl]);
+
+  // Auto-dismiss loading overlay so simulator is never stuck
+  useEffect(() => {
+    setIframeLoading(true);
+    const timer = setTimeout(() => {
+      setIframeLoading(false);
+    }, 2800);
+    return () => clearTimeout(timer);
+  }, [iframeKey, formattedUrl, useProxy, previewMode]);
+
+  const handleRefresh = () => {
+    setIframeLoading(true);
+    setIframeKey((prev) => prev + 1);
+  };
+
+  const handleZoomIn = () => {
+    setZoom((prev) => Math.min(prev + 10, 125));
+  };
+
+  const handleZoomOut = () => {
+    setZoom((prev) => Math.max(prev - 10, 75));
+  };
+
+  // Dimensions based on device and orientation
+  const phoneWidth = isLandscape ? 740 : 380;
+  const phoneHeight = isLandscape ? 380 : 760;
+
+  const content = (
+    <div className={`flex flex-col items-center ${isFullscreen ? 'h-full justify-center p-4' : ''}`}>
+      {/* Control Bar */}
+      <div className="w-full max-w-xl mb-3 flex flex-wrap items-center justify-between gap-2 px-2 text-xs text-slate-600 dark:text-slate-400">
+        {/* Device Switcher */}
+        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+          <button
+            type="button"
+            onClick={() => setDeviceType('iphone')}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg font-medium transition-all ${
+              deviceType === 'iphone'
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Apple className="w-3.5 h-3.5" />
+            <span>iPhone 16 Pro</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setDeviceType('android')}
+            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg font-medium transition-all ${
+              deviceType === 'android'
+                ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            }`}
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            <span>Pixel 8 Pro</span>
+          </button>
+        </div>
+
+        {/* View Controls */}
+        <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+          {/* Mode toggle */}
+          <button
+            type="button"
+            onClick={() => setPreviewMode(previewMode === 'live' ? 'interactive_sim' : 'live')}
+            className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
+              previewMode === 'live'
+                ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
+            }`}
+            title="Toggle between Live Web and Interactive Simulation"
+          >
+            {previewMode === 'live' ? 'Live Web' : 'Simulated'}
+          </button>
+
+          {previewMode === 'live' && (
+            <button
+              type="button"
+              onClick={() => {
+                setUseProxy(!useProxy);
+                setIframeKey((prev) => prev + 1);
+              }}
+              className={`px-2 py-0.5 text-[10px] font-mono rounded transition-colors ${
+                useProxy
+                  ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-300 font-semibold'
+                  : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
+              }`}
+              title="Toggle WebView Proxy (bypasses iframe restrictions)"
+            >
+              {useProxy ? 'Proxy ON' : 'Direct'}
+            </button>
+          )}
+
+          <div className="h-4 w-px bg-slate-300 dark:bg-slate-700 mx-0.5" />
+
+          <button
+            type="button"
+            onClick={() => setIsLandscape(!isLandscape)}
+            title="Rotate Device Orientation"
+            className={`p-1.5 rounded-lg hover:bg-white dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors ${
+              isLandscape ? 'bg-white dark:bg-slate-700 text-indigo-600' : ''
+            }`}
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRefresh}
+            title="Reload Web Content"
+            className="p-1.5 rounded-lg hover:bg-white dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${iframeLoading ? 'animate-spin' : ''}`} />
+          </button>
+
+          <a
+            href={formattedUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Open website in new browser tab"
+            className="p-1.5 rounded-lg hover:bg-white dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+
+          <div className="h-4 w-px bg-slate-300 dark:bg-slate-700 mx-0.5" />
+
+          <button
+            type="button"
+            onClick={handleZoomOut}
+            disabled={zoom <= 75}
+            title="Zoom Out"
+            className="p-1.5 rounded-lg hover:bg-white dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 disabled:opacity-40"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+
+          <span className="text-[11px] font-mono px-1 font-semibold text-slate-700 dark:text-slate-300">{zoom}%</span>
+
+          <button
+            type="button"
+            onClick={handleZoomIn}
+            disabled={zoom >= 125}
+            title="Zoom In"
+            className="p-1.5 rounded-lg hover:bg-white dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 disabled:opacity-40"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="h-4 w-px bg-slate-300 dark:bg-slate-700 mx-0.5" />
+
+          <button
+            type="button"
+            id="toggle-qr-preview-btn"
+            onClick={() => setShowQrPanel((prev) => !prev)}
+            title="Scan QR code on your phone"
+            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+              showQrPanel
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'hover:bg-white dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <QrCode className="w-3.5 h-3.5" />
+            <span>Scan QR</span>
+          </button>
+
+          <div className="h-4 w-px bg-slate-300 dark:bg-slate-700 mx-0.5" />
+
+          <button
+            type="button"
+            onClick={() => setIsFullscreen(!isFullscreen)}
+            title={isFullscreen ? 'Exit Full Screen' : 'Full Screen Preview'}
+            className="p-1.5 rounded-lg hover:bg-white dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
+          >
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-95 text-white font-semibold text-xs flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+            title="Exit Simulator Preview"
+          >
+            <X className="w-3.5 h-3.5" />
+            <span>Exit Preview</span>
+          </button>
+        )}
+      </div>
+
+      {/* Scan QR Code on Mobile Device Card */}
+      {showQrPanel && (
+        <div
+          id="mobile-preview-qr-panel"
+          className="w-full max-w-xl mb-3 p-4 rounded-2xl bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800/70 shadow-lg flex flex-col sm:flex-row items-center gap-4 animate-in fade-in"
+        >
+          <div className="p-2.5 bg-white rounded-xl border border-slate-200 shadow-xs shrink-0">
+            {qrDataUrl ? (
+              <img
+                src={qrDataUrl}
+                alt={`QR code for ${formattedUrl}`}
+                className="w-32 h-32 block"
+              />
+            ) : (
+              <div className="w-32 h-32 flex items-center justify-center text-xs text-slate-400">
+                Generating QR...
+              </div>
+            )}
+          </div>
+          <div className="flex-1 min-w-0 text-center sm:text-left space-y-2">
+            <div className="flex items-center justify-center sm:justify-start gap-2">
+              <QrCode className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <h4 className="text-xs font-bold text-slate-900 dark:text-white">
+                Scan on Your Phone for Instant Testing
+              </h4>
+            </div>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              Point your iPhone or Android camera at this QR code to open the target URL directly on your physical device.
+            </p>
+            <div className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-mono text-slate-700 dark:text-slate-300 truncate">
+              {formattedUrl}
+            </div>
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-0.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(formattedUrl);
+                    setQrCopied(true);
+                    setTimeout(() => setQrCopied(false), 2000);
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                {qrCopied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{qrCopied ? 'Copied!' : 'Copy URL'}</span>
+              </button>
+              {qrDataUrl && (
+                <a
+                  href={qrDataUrl}
+                  download={`${(appName || 'app').toLowerCase().replace(/[^a-z0-9_-]/g, '_')}-qr.png`}
+                  className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold flex items-center gap-1.5 transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Save QR PNG</span>
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowQrPanel(false)}
+                className="px-2.5 py-1.5 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 text-[11px] font-medium cursor-pointer"
+              >
+                Hide
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Frame Warning & Mode Switcher if X-Frame-Options or blocked */}
+      {validationResult && !validationResult.canEmbed && (
+        <div className="w-full max-w-xl mb-3 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+            <span>Target site has strict framing headers. Toggle simulated container to preview live interactions:</span>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setPreviewMode(previewMode === 'live' ? 'interactive_sim' : 'live')}
+              className="px-2.5 py-1 rounded-md font-semibold text-[11px] bg-amber-200 dark:bg-amber-900/80 text-amber-900 dark:text-amber-100 hover:bg-amber-300 transition-colors"
+            >
+              {previewMode === 'live' ? 'Show Sim' : 'Live URL'}
+            </button>
+            <a
+              href={formattedUrl}
+              target="_blank"
+              rel="noreferrer"
+              className="p-1 rounded text-amber-700 hover:text-amber-900"
+              title="Open website in new tab"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        </div>
+      )}
+
+      {/* Realistic Device Frame */}
+      <div
+        className="transition-transform duration-200 origin-top flex items-center justify-center"
+        style={{ transform: `scale(${zoom / 100})` }}
+      >
+        <div
+          className={`relative rounded-[46px] p-3 shadow-2xl transition-all duration-300 ${
+            deviceType === 'iphone'
+              ? 'bg-slate-900 ring-1 ring-slate-700 shadow-slate-950/50'
+              : 'bg-zinc-800 ring-1 ring-zinc-700 shadow-zinc-950/50'
+          }`}
+          style={{
+            width: `${phoneWidth}px`,
+            height: `${phoneHeight}px`,
+          }}
+        >
+          {/* Inner Screen Container */}
+          <div className="relative w-full h-full bg-white dark:bg-slate-950 rounded-[36px] overflow-hidden flex flex-col select-none">
+            {/* Top Status Bar */}
+            <div className="relative z-30 h-10 px-6 flex items-center justify-between text-xs font-semibold tracking-tight text-slate-800 dark:text-white bg-white/80 dark:bg-slate-950/80 backdrop-blur-xs">
+              <span>9:41</span>
+
+              {/* Dynamic Island for iPhone */}
+              {deviceType === 'iphone' && !isLandscape && (
+                <div className="absolute left-1/2 -translate-x-1/2 top-1.5 h-6 w-28 bg-black rounded-full flex items-center justify-end px-2.5 shadow-xs">
+                  <div className="w-2.5 h-2.5 rounded-full bg-slate-900 ring-1 ring-slate-800 flex items-center justify-center">
+                    <div className="w-1 h-1 rounded-full bg-blue-900" />
+                  </div>
+                </div>
+              )}
+
+              {/* Android Punch Hole Camera */}
+              {deviceType === 'android' && !isLandscape && (
+                <div className="absolute left-1/2 -translate-x-1/2 top-2 w-3.5 h-3.5 rounded-full bg-black ring-1 ring-zinc-800" />
+              )}
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] tracking-normal font-mono">5G</span>
+                <Wifi className="w-3.5 h-3.5" />
+                <Battery className="w-4 h-4" />
+              </div>
+            </div>
+
+            {/* App In-Container Header (Title & Secure Indicator) */}
+            <div className="h-9 px-4 flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-900 text-xs">
+              <div className="flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300 truncate max-w-[200px]">
+                <Shield className="w-3.5 h-3.5 text-emerald-600" />
+                <span className="truncate">{appName || 'Mobile App'}</span>
+              </div>
+              <div className="text-[10px] text-slate-400 font-mono truncate max-w-[120px]">
+                {formattedUrl.replace(/^https?:\/\//i, '')}
+              </div>
+            </div>
+
+            {/* Main Interactive WebView Content Area */}
+            <div className="relative flex-1 bg-slate-50 dark:bg-slate-900 overflow-hidden">
+              {iframeLoading && (
+                <div
+                  className="absolute inset-0 z-20 flex flex-col items-center justify-center text-white"
+                  style={{ backgroundColor: splashBg }}
+                >
+                  <div className="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-md flex items-center justify-center mb-3 shadow-lg">
+                    <Smartphone className="w-6 h-6 text-white animate-pulse" />
+                  </div>
+                  <div className="font-semibold text-sm">{appName || 'Loading App...'}</div>
+                  <div className="text-xs text-white/70 mt-1 flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                    <span>Connecting to WebView container...</span>
+                  </div>
+                </div>
+              )}
+
+              {previewMode === 'live' ? (
+                <iframe
+                  ref={iframeRef}
+                  key={`${iframeKey}-${useProxy}-${previewSrc}`}
+                  src={previewSrc}
+                  onLoad={() => setIframeLoading(false)}
+                  onError={() => setIframeLoading(false)}
+                  title={`${appName} Mobile Preview`}
+                  className="w-full h-full border-0"
+                  sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                /* Interactive Simulated Web App (Guaranteed responsive container preview) */
+                <div className="w-full h-full overflow-y-auto p-4 bg-white dark:bg-slate-900 text-slate-900 dark:text-white space-y-4">
+                  <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800">
+                    <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400 font-semibold text-xs">
+                      <CheckCircle className="w-4 h-4" />
+                      <span>Interactive Container Preview</span>
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                      Simulating native WebView container behavior for <strong>{formattedUrl}</strong>.
+                    </p>
+                  </div>
+
+                  {/* Simulated App Bar */}
+                  <div className="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800">
+                    <span className="font-bold text-sm tracking-tight">{appName || 'Web Application'}</span>
+                    <div className="flex items-center gap-2">
+                      <Search className="w-4 h-4 text-slate-400" />
+                      <ShoppingCart className="w-4 h-4 text-indigo-600" />
+                    </div>
+                  </div>
+
+                  {/* Simulated Interactive Card */}
+                  <div className="p-4 rounded-2xl bg-gradient-to-r from-indigo-500 to-sky-500 text-white shadow-md">
+                    <h4 className="font-bold text-sm">Seamless Native Experience</h4>
+                    <p className="text-xs text-white/90 mt-1">
+                      Your website runs smoothly with full hardware acceleration, push alerts, and local storage.
+                    </p>
+                    <div className="mt-3 px-3 py-1.5 rounded-lg bg-white/20 text-white font-medium text-xs flex items-center gap-2">
+                      <CheckCircle className="w-3.5 h-3.5" />
+                      <span>Hardware Acceleration Enabled</span>
+                    </div>
+                  </div>
+
+                  {/* Interactive Input Form */}
+                  <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40">
+                    <label className="block text-xs font-semibold mb-1">Live Input Validation</label>
+                    <input
+                      type="text"
+                      placeholder="Type here to verify mobile keyboard behavior..."
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Mobile Bottom Navigation Bar */}
+            <div className="h-12 px-6 border-t border-slate-100 dark:border-slate-800/80 bg-white dark:bg-slate-950 flex items-center justify-around text-slate-400 dark:text-slate-500">
+              <button
+                type="button"
+                onClick={() => {
+                  if (iframeRef.current) {
+                    try {
+                      iframeRef.current.contentWindow?.history.back();
+                    } catch {
+                      // ignore
+                    }
+                  }
+                }}
+                className="p-1 hover:text-indigo-600 transition-colors"
+                title="Back"
+              >
+                <ChevronLeft className="w-5 h-5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleRefresh}
+                className="p-1 hover:text-indigo-600 transition-colors"
+                title="Home"
+              >
+                <Home className="w-4 h-4" />
+              </button>
+              <button type="button" className="p-1 hover:text-indigo-600 transition-colors" title="Menu">
+                <Menu className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Bottom Hardware Indicator (Home bar for iPhone / pill for Android) */}
+            <div className="h-4 flex items-center justify-center bg-white dark:bg-slate-950">
+              {deviceType === 'iphone' ? (
+                <div className="w-32 h-1 bg-slate-900/30 dark:bg-white/30 rounded-full" />
+              ) : (
+                <div className="w-20 h-1 bg-zinc-400 dark:bg-zinc-600 rounded-full" />
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Mandatory Technical Disclaimer */}
+      <div className="w-full max-w-md mt-4 text-center">
+        <p className="text-[11px] text-slate-400 dark:text-slate-500 leading-relaxed">
+          <strong>Important Note:</strong> This preview is an interactive responsive container approximation of the mobile application layout and does not guarantee identical rendering or sensor behavior across all physical hardware models.
+        </p>
+      </div>
+    </div>
+  );
+
+  if (isFullscreen) {
+    return (
+      <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md overflow-y-auto flex items-center justify-center p-4">
+        <div className="relative w-full h-full flex flex-col items-center justify-center">
+          <button
+            type="button"
+            onClick={() => setIsFullscreen(false)}
+            className="absolute top-4 right-4 p-2 rounded-xl bg-white/10 text-white hover:bg-white/20 transition-colors"
+          >
+            <Minimize2 className="w-5 h-5" />
+          </button>
+          {content}
+        </div>
+      </div>
+    );
+  }
+
+  return <div className={`w-full ${className}`}>{content}</div>;
+};

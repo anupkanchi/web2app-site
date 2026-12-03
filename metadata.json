@@ -1,0 +1,6 @@
+{
+  "name": "Web2App Studio",
+  "description": "Convert websites and web applications into production-ready Android (APK/AAB) and iOS (Xcode/WKWebView) mobile apps with live previews, native settings, and automated build pipelines.",
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

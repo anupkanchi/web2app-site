@@ -1,0 +1,571 @@
+import React, { useState, useEffect } from 'react';
+import { Navbar } from './components/Navbar';
+import { LandingPageView } from './components/LandingPageView';
+import { DashboardView } from './components/DashboardView';
+import { AppWizard } from './components/AppWizard';
+import { BuildQueueView } from './components/BuildQueueView';
+import { BuildsHistoryView } from './components/BuildsHistoryView';
+import { AdminPanelView } from './components/AdminPanelView';
+import { DocsView } from './components/DocsView';
+import { PrivacySecurityView } from './components/PrivacySecurityView';
+import { AuthModal } from './components/AuthModal';
+import { MobileDevicePreview } from './components/MobileDevicePreview';
+import { api } from './lib/api';
+import { supabase } from './lib/supabase';
+import { AppProject, BuildJob, Platform, BuildFormat, UserProfile } from './types';
+import { Smartphone, X, ShieldAlert, Heart } from 'lucide-react';
+
+export default function App() {
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [activeTab, setActiveTab] = useState<string>('landing');
+  const [isDarkMode, setIsDarkMode] = useState<boolean>(false);
+  const [isAuthModalOpen, setIsAuthModalOpen] = useState<boolean>(false);
+  const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | 'forgot' | 'admin'>('login');
+
+  // Data States
+  const [projects, setProjects] = useState<AppProject[]>([]);
+  const [builds, setBuilds] = useState<BuildJob[]>([]);
+  const [editingProject, setEditingProject] = useState<AppProject | null>(null);
+  const [activeBuildId, setActiveBuildId] = useState<string | null>(null);
+  const [previewingProject, setPreviewingProject] = useState<AppProject | null>(null);
+  const [announcements, setAnnouncements] = useState<{ id: string; title: string; message: string; type: string }[]>([]);
+
+  // Check route for /admin, #admin, /privacy, or #privacy
+  useEffect(() => {
+    const handleLocation = () => {
+      const isPathAdmin = window.location.pathname === '/admin';
+      const isHashAdmin = window.location.hash === '#admin';
+      const isPathPrivacy = window.location.pathname === '/privacy';
+      const isHashPrivacy = window.location.hash === '#privacy';
+
+      if (isPathAdmin || isHashAdmin) {
+        if (currentUser && ['super_admin', 'admin', 'moderator'].includes(currentUser.role)) {
+          setActiveTab('admin');
+        } else {
+          setAuthModalMode('admin');
+          setIsAuthModalOpen(true);
+        }
+      } else if (isPathPrivacy || isHashPrivacy) {
+        setActiveTab('privacy');
+      }
+    };
+
+    handleLocation();
+    window.addEventListener('hashchange', handleLocation);
+    window.addEventListener('popstate', handleLocation);
+    return () => {
+      window.removeEventListener('hashchange', handleLocation);
+      window.removeEventListener('popstate', handleLocation);
+    };
+  }, [currentUser]);
+
+  // Fetch active announcements
+  useEffect(() => {
+    const fetchAnnouncements = async () => {
+      try {
+        const list = await api.getActiveAnnouncements();
+        setAnnouncements(list);
+      } catch {
+        // ignore
+      }
+    };
+    fetchAnnouncements();
+  }, []);
+
+  // Initialize theme
+  useEffect(() => {
+    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (prefersDark) {
+      setIsDarkMode(true);
+      document.documentElement.classList.add('dark');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isDarkMode) {
+      document.documentElement.classList.add('dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+    }
+  }, [isDarkMode]);
+
+  // Handle ESC key to dismiss preview modal easily
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && previewingProject) {
+        setPreviewingProject(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [previewingProject]);
+
+  // Check current session on startup (HttpOnly Cookie & Supabase Auth)
+  useEffect(() => {
+    // Fallback relay if OAuth provider redirected popup back to root '/'
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const queryParams = new URLSearchParams(window.location.search);
+    const hasOAuthParams =
+      hashParams.has('access_token') ||
+      queryParams.has('code') ||
+      hashParams.has('error') ||
+      queryParams.has('error');
+
+    if (hasOAuthParams && window.opener && !window.opener.closed) {
+      const payload = {
+        type: 'WEB2APP_GOOGLE_AUTH',
+        access_token: hashParams.get('access_token') || '',
+        refresh_token: hashParams.get('refresh_token') || '',
+        code: queryParams.get('code') || '',
+        error: queryParams.get('error') || hashParams.get('error') || '',
+        error_description: queryParams.get('error_description') || hashParams.get('error_description') || '',
+      };
+      try {
+        window.opener.postMessage(payload, window.location.origin);
+      } catch {
+        // ignore
+      }
+      try {
+        if (typeof BroadcastChannel !== 'undefined') {
+          const bc = new BroadcastChannel('web2app_auth_channel');
+          bc.postMessage(payload);
+          bc.close();
+        }
+      } catch {
+        // ignore
+      }
+      window.setTimeout(() => window.close(), 300);
+      return;
+    }
+
+    let cancelled = false;
+    const initAuth = async () => {
+      try {
+        const user = await api.getCurrentUser();
+        if (!cancelled && user) {
+          setCurrentUser(user);
+          setActiveTab('dashboard');
+          return;
+        }
+
+        // Check for existing Supabase session (e.g., top-level redirect completion)
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!cancelled && session?.user && session?.access_token) {
+          const synced = await api.syncSupabaseUser(session.user, session.access_token);
+          if (!cancelled && synced?.user) {
+            setCurrentUser(synced.user);
+            setActiveTab('dashboard');
+          }
+        }
+      } catch (err) {
+        console.warn('Auth initialization note:', err);
+      }
+    };
+    initAuth();
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if ((event === 'SIGNED_IN' || event === 'USER_UPDATED') && session?.user && session?.access_token) {
+        try {
+          const synced = await api.syncSupabaseUser(session.user, session.access_token);
+          if (!cancelled && synced?.user) {
+            setCurrentUser(synced.user);
+            setActiveTab('dashboard');
+            setIsAuthModalOpen(false);
+          }
+        } catch (e) {
+          console.warn('Supabase auth state sync note:', e);
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  // Fetch Projects and Builds when user is logged in
+  const refreshProjects = async () => {
+    if (!currentUser) return;
+    try {
+      const data = await api.getProjects();
+      setProjects(data);
+    } catch {
+      // ignore
+    }
+  };
+
+  const refreshBuilds = async () => {
+    if (!currentUser) return;
+    try {
+      const data = await api.getBuilds();
+      setBuilds(data);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    if (currentUser) {
+      refreshProjects();
+      refreshBuilds();
+    }
+  }, [currentUser]);
+
+  // Auth Actions
+  const handleAuthSuccess = (user: UserProfile) => {
+    setCurrentUser(user);
+    setActiveTab('dashboard');
+    refreshProjects();
+    refreshBuilds();
+  };
+
+  const handleLogout = async () => {
+    try {
+      await supabase.auth.signOut();
+    } catch {
+      // ignore
+    }
+    await api.logout();
+    setCurrentUser(null);
+    setActiveTab('landing');
+    setProjects([]);
+    setBuilds([]);
+  };
+
+  // App Creation & Editing
+  const handleStartNewApp = (presetUrl?: string) => {
+    if (!currentUser) {
+      setIsAuthModalOpen(true);
+      return;
+    }
+    setEditingProject(
+      presetUrl
+        ? {
+            id: '',
+            appName: '',
+            websiteUrl: presetUrl,
+            shortDescription: '',
+            developerName: 'web2app.site',
+            targetPlatform: 'both',
+            iconUrl: '',
+            splashScreen: {
+              bgColor: '#0F172A',
+              durationSeconds: 2,
+              mode: 'dark',
+              titleText: '',
+            },
+            androidConfig: {
+              packageName: 'com.example.app',
+              versionName: '1.0.0',
+              versionCode: 1,
+              minSdk: 24,
+              targetSdk: 35,
+              format: 'apk',
+              orientation: 'portrait',
+              swipeNavigation: true,
+              backButtonBehavior: 'history_or_confirm',
+              pullToRefresh: true,
+              externalLinks: 'browser',
+              allowedDomains: [],
+              fullScreenMode: 'normal',
+            },
+            iosConfig: {
+              bundleId: 'com.example.app',
+              appName: '',
+              version: '1.0.0',
+              buildNumber: 1,
+              orientation: 'portrait',
+              statusBarStyle: 'default',
+              safeAreaHandling: true,
+              externalLinks: 'browser',
+              allowedDomains: [],
+            },
+            permissions: {
+              camera: false,
+              microphone: false,
+              location: false,
+              photos: false,
+              notifications: true,
+              storage: false,
+            },
+            webViewEngine: {
+              javaScriptEnabled: true,
+              domStorageEnabled: true,
+              databaseEnabled: true,
+              geolocationEnabled: false,
+              userAgent: '',
+              allowFileAccess: true,
+              cacheMode: 'default',
+            },
+            status: 'draft',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          }
+        : null
+    );
+    setActiveTab('wizard');
+  };
+
+  const handleEditApp = (project: AppProject) => {
+    setEditingProject(project);
+    setActiveTab('wizard');
+  };
+
+  const handleDeleteApp = async (projectId: string) => {
+    try {
+      await api.deleteProject(projectId);
+      setProjects((prev) => prev.filter((p) => p.id !== projectId));
+    } catch (err: any) {
+      alert('Failed to delete project: ' + err.message);
+    }
+  };
+
+  // Build Actions
+  const handleStartBuild = async (projectId: string, platform: Platform, format?: BuildFormat) => {
+    try {
+      const job = await api.startBuild(projectId, platform, format);
+      setActiveBuildId(job.id);
+      setActiveTab('build_queue');
+      refreshProjects();
+      refreshBuilds();
+    } catch (err: any) {
+      alert('Error initiating build pipeline: ' + err.message);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors">
+      {/* Platform Announcements Banner (if any) */}
+      {announcements.length > 0 && activeTab !== 'admin' && (
+        <div className="bg-amber-500 text-slate-950 text-xs px-4 py-2 font-medium flex items-center justify-between shadow-xs">
+          <div className="max-w-7xl mx-auto flex items-center gap-2">
+            <span className="font-bold uppercase tracking-wider text-[10px] px-1.5 py-0.5 rounded bg-slate-950 text-amber-400">
+              Notice
+            </span>
+            <span>{announcements[0].message}</span>
+          </div>
+        </div>
+      )}
+
+      {/* Global Navigation Header - only on standard views */}
+      {activeTab !== 'admin' && (
+        <Navbar
+          currentUser={currentUser}
+          activeTab={activeTab}
+          setActiveTab={setActiveTab}
+          isDarkMode={isDarkMode}
+          setIsDarkMode={setIsDarkMode}
+          onOpenAuth={(mode) => {
+            setAuthModalMode(mode || 'login');
+            setIsAuthModalOpen(true);
+          }}
+          onLogout={handleLogout}
+          onNewApp={() => handleStartNewApp()}
+        />
+      )}
+
+      {/* Main Routed View Container */}
+      <main className="flex-1">
+        {/* LANDING PAGE (Public) */}
+        {activeTab === 'landing' && (
+          <LandingPageView
+            onStartNow={(url) => {
+              if (!currentUser) {
+                setIsAuthModalOpen(true);
+              } else {
+                handleStartNewApp(url);
+              }
+            }}
+            onOpenAuth={() => setIsAuthModalOpen(true)}
+          />
+        )}
+
+        {/* DASHBOARD / MY APPS */}
+        {(activeTab === 'dashboard' || activeTab === 'my_apps') && (
+          <DashboardView
+            projects={projects}
+            onNewApp={() => handleStartNewApp()}
+            onEditApp={handleEditApp}
+            onPreviewApp={(proj) => setPreviewingProject(proj)}
+            onBuildApp={handleStartBuild}
+            onDeleteApp={handleDeleteApp}
+            onProjectUpdated={() => refreshProjects()}
+          />
+        )}
+
+        {/* APP CREATION & CONFIG WIZARD */}
+        {activeTab === 'wizard' && (
+          <AppWizard
+            initialProject={editingProject}
+            currentUser={currentUser}
+            onSave={(saved) => {
+              setEditingProject(saved);
+              refreshProjects();
+            }}
+            onStartBuild={handleStartBuild}
+            onCancel={() => setActiveTab('dashboard')}
+            onPreviewApp={(proj) => setPreviewingProject(proj)}
+          />
+        )}
+
+        {/* BUILD WORKER QUEUE & LOGS */}
+        {activeTab === 'build_queue' && activeBuildId && (
+          <BuildQueueView
+            buildId={activeBuildId}
+            onBackToDashboard={() => setActiveTab('dashboard')}
+            onEditProject={(pid) => {
+              const proj = projects.find((p) => p.id === pid);
+              if (proj) handleEditApp(proj);
+            }}
+          />
+        )}
+
+        {/* BUILD HISTORY */}
+        {activeTab === 'builds' && (
+          <BuildsHistoryView
+            builds={builds}
+            onViewBuild={(bid) => {
+              setActiveBuildId(bid);
+              setActiveTab('build_queue');
+            }}
+            onRefresh={refreshBuilds}
+          />
+        )}
+
+        {/* DEDICATED ADMIN CONSOLE */}
+        {activeTab === 'admin' &&
+          currentUser &&
+          ['super_admin', 'admin', 'moderator'].includes(currentUser.role) && (
+            <AdminPanelView
+              currentUser={currentUser}
+              onBackToDashboard={() => setActiveTab('dashboard')}
+            />
+          )}
+
+        {/* DOCUMENTATION & GUIDES */}
+        {activeTab === 'docs' && (
+          <DocsView
+            onOpenPrivacy={() => {
+              setActiveTab('privacy');
+              window.location.hash = '#privacy';
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        )}
+
+        {/* PRIVACY & SECURITY POLICY */}
+        {activeTab === 'privacy' && (
+          <PrivacySecurityView onBack={() => setActiveTab(currentUser ? 'dashboard' : 'landing')} />
+        )}
+      </main>
+
+      {/* Standalone Interactive Device Preview Modal */}
+      {previewingProject && (
+        <div
+          id="mobile-preview-backdrop-overlay"
+          className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setPreviewingProject(null);
+          }}
+        >
+          <div className="relative max-w-4xl w-full flex flex-col items-center my-auto">
+            {/* Prominent Sticky Header Bar with Clear Exit Button */}
+            <div className="w-full max-w-xl flex items-center justify-between mb-2.5 px-3.5 py-2 bg-slate-900/95 text-white rounded-2xl border border-slate-700/80 shadow-2xl backdrop-blur-md">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                <span className="text-xs font-bold text-slate-100 truncate">
+                  {previewingProject.appName}
+                </span>
+                <span className="hidden sm:inline text-[10px] px-2 py-0.5 rounded-full bg-indigo-950/80 text-indigo-300 font-medium border border-indigo-800/60">
+                  Interactive Simulator
+                </span>
+              </div>
+              <button
+                type="button"
+                id="preview-header-exit-btn"
+                onClick={() => setPreviewingProject(null)}
+                className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-95 text-white text-xs font-bold transition-all flex items-center gap-1.5 shadow-md shadow-rose-600/30 cursor-pointer shrink-0"
+                title="Exit Preview (Esc)"
+              >
+                <X className="w-4 h-4" />
+                <span>Exit Preview</span>
+                <kbd className="hidden sm:inline text-[9px] bg-rose-700 px-1.5 py-0.5 rounded text-white/90 font-mono">ESC</kbd>
+              </button>
+            </div>
+
+            <div className="w-full">
+              <MobileDevicePreview
+                url={previewingProject.websiteUrl}
+                appName={previewingProject.appName}
+                targetPlatform={previewingProject.targetPlatform}
+                splashBg={previewingProject.splashScreen?.bgColor}
+                pullToRefresh={previewingProject.androidConfig?.pullToRefresh}
+                onClose={() => setPreviewingProject(null)}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Global Auth Modal */}
+      <AuthModal
+        isOpen={isAuthModalOpen}
+        initialMode={authModalMode}
+        onClose={() => setIsAuthModalOpen(false)}
+        onSuccess={handleAuthSuccess}
+      />
+
+      {/* Footer (hidden in admin console) */}
+      {activeTab !== 'admin' && (
+        <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-8 px-4 sm:px-6 mt-12 transition-colors">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500 dark:text-slate-400">
+            <div className="flex items-center gap-2">
+              <div className="w-5 h-5 rounded-md bg-indigo-600 flex items-center justify-center text-white font-bold text-[10px]">
+                W
+              </div>
+              <span className="font-semibold text-slate-800 dark:text-slate-200">Web2App Studio</span>
+              <span>—</span>
+              <span>Native Android &amp; iOS Packaging Platform</span>
+            </div>
+
+            <div className="flex items-center gap-6">
+              <button
+                onClick={() => {
+                  setActiveTab('docs');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className="hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
+              >
+                Documentation
+              </button>
+              <button
+                onClick={() => {
+                  setActiveTab('docs');
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className="hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
+              >
+                Store Guidelines
+              </button>
+              <button
+                onClick={() => {
+                  setActiveTab('privacy');
+                  window.location.hash = '#privacy';
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`transition-colors font-medium ${
+                  activeTab === 'privacy'
+                    ? 'text-indigo-600 dark:text-indigo-400 font-bold underline'
+                    : 'hover:text-indigo-600 dark:hover:text-indigo-400'
+                }`}
+              >
+                Privacy &amp; Security
+              </button>
+            </div>
+          </div>
+        </footer>
+      )}
+    </div>
+  );
+}
