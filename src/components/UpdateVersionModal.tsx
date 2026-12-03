@@ -279,10 +279,14 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
               <div className="relative">
                 <Globe className="absolute left-3 top-2.5 w-3.5 h-3.5 text-slate-400" />
                 <input
-                  type="url"
+                  type="text"
+                  inputMode="url"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   value={websiteUrl}
                   onChange={(e) => setWebsiteUrl(e.target.value)}
-                  placeholder="https://example.com"
+                  placeholder="www.example.com or https://example.com"
                   className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 />
               </div>

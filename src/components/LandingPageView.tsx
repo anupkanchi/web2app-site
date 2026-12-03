@@ -15,27 +15,103 @@ import {
   ExternalLink,
   Code2,
   Lock,
+  Eye,
+  QrCode,
+  AlertCircle,
 } from 'lucide-react';
 import { MobileDevicePreview } from './MobileDevicePreview';
+import { api } from '../lib/api';
+import { UrlValidationResult } from '../types';
+import { deriveWebsiteName, normalizeUrl } from '../lib/websiteInfo';
 
 interface LandingPageViewProps {
   onStartNow: (url?: string) => void;
   onOpenAuth: () => void;
+  onPreviewModal?: (url: string, appName?: string) => void;
 }
 
-export const LandingPageView: React.FC<LandingPageViewProps> = ({ onStartNow, onOpenAuth }) => {
+export const LandingPageView: React.FC<LandingPageViewProps> = ({
+  onStartNow,
+  onOpenAuth,
+  onPreviewModal,
+}) => {
   const [quickUrl, setQuickUrl] = useState('');
+  const [previewUrl, setPreviewUrl] = useState('https://example.com');
+  const [previewAppName, setPreviewAppName] = useState('Web2App Preview');
+  const [previewValidation, setPreviewValidation] = useState<UrlValidationResult | null>(null);
+  const [urlError, setUrlError] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
-  const handleQuickSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    let url = quickUrl.trim();
-    if (url) {
-      if (!/^https?:\/\//i.test(url)) {
-        url = 'https://' + url.replace(/^\/\//, '');
+  const parseAndNormalizeInput = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const normalized = normalizeUrl(trimmed);
+    try {
+      const parsed = new URL(normalized);
+      if (!parsed.hostname || !parsed.hostname.includes('.')) {
+        return null;
       }
-      onStartNow(url);
+      return normalized;
+    } catch {
+      return null;
     }
+  };
+
+  const triggerLivePreview = async (targetInput: string, scrollIntoView = true) => {
+    const normalized = parseAndNormalizeInput(targetInput);
+    if (!normalized) {
+      setUrlError('Please enter a valid website link (e.g. www.example.com or example.com).');
+      return;
+    }
+    setUrlError(null);
+    setPreviewUrl(normalized);
+    setPreviewAppName(deriveWebsiteName(normalized) || 'Web2App Preview');
+    setPreviewing(true);
+
+    if (scrollIntoView) {
+      const el = document.getElementById('live-interactive-simulator-section');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+
+    try {
+      const res = await api.validateUrl(normalized);
+      setPreviewValidation(res);
+      if (res.siteName || res.title) {
+        setPreviewAppName(res.siteName || res.title || deriveWebsiteName(normalized) || 'Web2App Preview');
+      }
+    } catch {
+      setPreviewValidation(null);
+    } finally {
+      setPreviewing(false);
+    }
+  };
+
+  // Debounced auto-preview when user finishes typing a complete domain
+  React.useEffect(() => {
+    const candidate = parseAndNormalizeInput(quickUrl);
+    if (!candidate) return;
+    const tldPart = candidate.replace(/^https?:\/\//i, '').split('/')[0].split('.').pop() || '';
+    if (tldPart.length < 2) return;
+
+    const timer = window.setTimeout(() => {
+      setPreviewUrl(candidate);
+      setPreviewAppName(deriveWebsiteName(candidate) || 'Web2App Preview');
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [quickUrl]);
+
+  const handleQuickPreviewSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    triggerLivePreview(quickUrl, true);
+  };
+
+  const handleConvertClick = () => {
+    const typedNormalized = parseAndNormalizeInput(quickUrl);
+    const targetUrl = typedNormalized || previewUrl;
+    onStartNow(targetUrl);
   };
 
   const faqs = [
@@ -82,26 +158,43 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onStartNow, on
             Turn your web application, e-commerce storefront, or dashboard into production-ready Android APK/AAB and iOS packages in minutes. Zero boilerplate required.
           </p>
 
-          {/* Quick URL Launch Box */}
-          <form onSubmit={handleQuickSubmit} className="mt-8 max-w-xl mx-auto flex flex-col sm:flex-row gap-2">
+          {/* Quick URL Preview Box (No http/https required, no login required) */}
+          <form onSubmit={handleQuickPreviewSubmit} noValidate className="mt-8 max-w-xl mx-auto flex flex-col sm:flex-row gap-2">
             <div className="relative flex-1">
               <Globe className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
               <input
-                type="url"
+                id="landing-url-input"
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
                 value={quickUrl}
-                onChange={(e) => setQuickUrl(e.target.value)}
-                placeholder="https://yourwebsite.com"
+                onChange={(e) => {
+                  setQuickUrl(e.target.value);
+                  if (urlError) setUrlError(null);
+                }}
+                placeholder="www.yourwebsite.com"
                 className="w-full pl-10 pr-4 py-3 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white placeholder:text-slate-400 focus:ring-2 focus:ring-indigo-500 shadow-sm outline-none"
               />
             </div>
             <button
+              id="landing-preview-btn"
               type="submit"
-              className="py-3 px-6 rounded-xl font-semibold text-sm bg-indigo-600 hover:bg-indigo-700 text-white shadow-md shadow-indigo-600/20 transition-all flex items-center justify-center gap-2"
+              disabled={previewing}
+              className="py-3 px-6 rounded-xl font-semibold text-sm bg-indigo-600 hover:bg-indigo-700 text-white shadow-md shadow-indigo-600/20 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap"
             >
-              <span>Convert App</span>
-              <ArrowRight className="w-4 h-4" />
+              <Eye className="w-4 h-4" />
+              <span>{previewing ? 'Loading...' : 'Preview'}</span>
             </button>
           </form>
+
+          {urlError && (
+            <div className="mt-2.5 max-w-xl mx-auto flex items-center justify-center gap-1.5 text-xs text-rose-600 dark:text-rose-400 font-medium">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{urlError}</span>
+            </div>
+          )}
 
           <div className="mt-4 flex flex-wrap items-center justify-center gap-6 text-xs text-slate-500 dark:text-slate-400">
             <span className="flex items-center gap-1.5">
@@ -111,26 +204,67 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({ onStartNow, on
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> Export Raw Kotlin &amp; Swift
             </span>
             <span className="flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> Live Interactive Simulator
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> Live Interactive Simulator &amp; QR Test
             </span>
           </div>
         </div>
 
         {/* Live Interactive Hero Demo Phone */}
-        <div className="mt-12 flex justify-center">
-          <div className="p-4 sm:p-6 rounded-3xl bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 shadow-2xl backdrop-blur-sm">
-            <div className="text-center mb-4">
-              <span className="text-xs font-bold text-slate-700 dark:text-slate-300 uppercase tracking-wider">
-                Live Interactive Simulator
-              </span>
+        <div id="live-interactive-simulator-section" className="mt-10 flex justify-center">
+          <div className="w-full max-w-3xl p-4 sm:p-6 rounded-3xl bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 shadow-2xl backdrop-blur-sm flex flex-col items-center">
+            <div className="w-full flex flex-wrap items-center justify-between gap-2 mb-4 px-1">
+              <div className="flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                <span className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
+                  Live Interactive Simulator
+                </span>
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-[200px]">
+                  ({previewUrl.replace(/^https?:\/\//i, '')})
+                </span>
+              </div>
+              {onPreviewModal && (
+                <button
+                  type="button"
+                  id="landing-open-preview-modal-btn"
+                  onClick={() => onPreviewModal(previewUrl, previewAppName)}
+                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 text-indigo-600 dark:text-indigo-400 border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>Open Preview Modal &amp; QR</span>
+                </button>
+              )}
             </div>
+
             <MobileDevicePreview
-              url={quickUrl}
-              appName="Web2App Preview"
+              url={previewUrl}
+              appName={previewAppName}
               targetPlatform="both"
               splashBg="#0F172A"
-              className="max-w-md"
+              validationResult={previewValidation}
+              onOpenModal={onPreviewModal ? () => onPreviewModal(previewUrl, previewAppName) : undefined}
+              className="w-full max-w-2xl"
             />
+
+            {/* Bottom Convert App CTA (Requires Login) */}
+            <div className="w-full mt-6 pt-5 border-t border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 px-2">
+              <div className="text-center sm:text-left">
+                <div className="text-sm font-bold text-slate-900 dark:text-white">
+                  Ready to convert {previewUrl.replace(/^https?:\/\//i, '')} into a mobile app?
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Sign in or create a free account to customize icons, permissions, and build your APK/AAB or iOS app.
+                </p>
+              </div>
+              <button
+                id="landing-convert-app-btn"
+                type="button"
+                onClick={handleConvertClick}
+                className="w-full sm:w-auto py-3.5 px-7 rounded-xl font-bold text-sm bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white shadow-lg shadow-indigo-600/25 transition-all flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <span>Convert App</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
       </section>

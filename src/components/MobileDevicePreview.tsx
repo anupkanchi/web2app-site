@@ -37,6 +37,8 @@ interface MobileDevicePreviewProps {
   validationResult?: UrlValidationResult | null;
   className?: string;
   onClose?: () => void;
+  defaultShowQr?: boolean;
+  onOpenModal?: () => void;
 }
 
 export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
@@ -48,6 +50,8 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
   validationResult,
   className = '',
   onClose,
+  defaultShowQr = false,
+  onOpenModal,
 }) => {
   const [deviceType, setDeviceType] = useState<'iphone' | 'android'>(
     targetPlatform === 'android' ? 'android' : 'iphone'
@@ -59,10 +63,14 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
   const [previewMode, setPreviewMode] = useState<'live' | 'interactive_sim'>('live');
   const [useProxy, setUseProxy] = useState(true);
   const [iframeKey, setIframeKey] = useState(1);
-  const [showQrPanel, setShowQrPanel] = useState(false);
+  const [showQrPanel, setShowQrPanel] = useState(defaultShowQr);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [qrCopied, setQrCopied] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+
+  useEffect(() => {
+    setShowQrPanel(defaultShowQr);
+  }, [defaultShowQr]);
 
   const formattedUrl = url
     ? /^https?:\/\//i.test(url)
@@ -126,42 +134,42 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
   const content = (
     <div className={`flex flex-col items-center ${isFullscreen ? 'h-full justify-center p-4' : ''}`}>
       {/* Control Bar */}
-      <div className="w-full max-w-xl mb-3 flex flex-wrap items-center justify-between gap-2 px-2 text-xs text-slate-600 dark:text-slate-400">
+      <div className="w-full max-w-2xl mb-3 flex flex-wrap items-center justify-center sm:justify-between gap-2 px-1 text-xs text-slate-600 dark:text-slate-400">
         {/* Device Switcher */}
-        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+        <div className="flex items-center bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700 shrink-0">
           <button
             type="button"
             onClick={() => setDeviceType('iphone')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg font-medium transition-all ${
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium whitespace-nowrap transition-all ${
               deviceType === 'iphone'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Apple className="w-3.5 h-3.5" />
+            <Apple className="w-3.5 h-3.5 shrink-0" />
             <span>iPhone 16 Pro</span>
           </button>
           <button
             type="button"
             onClick={() => setDeviceType('android')}
-            className={`flex items-center gap-1.5 px-3 py-1 rounded-lg font-medium transition-all ${
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium whitespace-nowrap transition-all ${
               deviceType === 'android'
                 ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                 : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Smartphone className="w-3.5 h-3.5" />
+            <Smartphone className="w-3.5 h-3.5 shrink-0" />
             <span>Pixel 8 Pro</span>
           </button>
         </div>
 
         {/* View Controls */}
-        <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+        <div className="flex flex-wrap items-center justify-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
           {/* Mode toggle */}
           <button
             type="button"
             onClick={() => setPreviewMode(previewMode === 'live' ? 'interactive_sim' : 'live')}
-            className={`px-2.5 py-1 rounded-lg text-xs font-medium transition-all ${
+            className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${
               previewMode === 'live'
                 ? 'bg-white dark:bg-slate-700 text-indigo-600 dark:text-indigo-400 shadow-xs'
                 : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
@@ -178,7 +186,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
                 setUseProxy(!useProxy);
                 setIframeKey((prev) => prev + 1);
               }}
-              className={`px-2 py-0.5 text-[10px] font-mono rounded transition-colors ${
+              className={`px-2 py-0.5 text-[10px] font-mono rounded whitespace-nowrap transition-colors ${
                 useProxy
                   ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/60 dark:text-indigo-300 font-semibold'
                   : 'bg-slate-200 text-slate-600 dark:bg-slate-700 dark:text-slate-300'
@@ -233,7 +241,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
 
-          <span className="text-[11px] font-mono px-1 font-semibold text-slate-700 dark:text-slate-300">{zoom}%</span>
+          <span className="text-[11px] font-mono px-1 font-semibold text-slate-700 dark:text-slate-300 whitespace-nowrap">{zoom}%</span>
 
           <button
             type="button"
@@ -252,13 +260,13 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
             id="toggle-qr-preview-btn"
             onClick={() => setShowQrPanel((prev) => !prev)}
             title="Scan QR code on your phone"
-            className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer ${
+            className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
               showQrPanel
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'hover:bg-white dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
             }`}
           >
-            <QrCode className="w-3.5 h-3.5" />
+            <QrCode className="w-3.5 h-3.5 shrink-0" />
             <span>Scan QR</span>
           </button>
 
@@ -266,9 +274,9 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
 
           <button
             type="button"
-            onClick={() => setIsFullscreen(!isFullscreen)}
-            title={isFullscreen ? 'Exit Full Screen' : 'Full Screen Preview'}
-            className="p-1.5 rounded-lg hover:bg-white dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors"
+            onClick={() => (onOpenModal ? onOpenModal() : setIsFullscreen(!isFullscreen))}
+            title={onOpenModal ? 'Open Preview Modal with QR Code' : isFullscreen ? 'Exit Full Screen' : 'Full Screen Preview'}
+            className="p-1.5 rounded-lg hover:bg-white dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 transition-colors cursor-pointer"
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
@@ -278,7 +286,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-95 text-white font-semibold text-xs flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
+            className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-95 text-white font-semibold text-xs whitespace-nowrap flex items-center gap-1.5 shadow-sm transition-all cursor-pointer"
             title="Exit Simulator Preview"
           >
             <X className="w-3.5 h-3.5" />

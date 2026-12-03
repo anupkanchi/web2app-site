@@ -28,6 +28,7 @@ export default function App() {
   const [editingProject, setEditingProject] = useState<AppProject | null>(null);
   const [activeBuildId, setActiveBuildId] = useState<string | null>(null);
   const [previewingProject, setPreviewingProject] = useState<AppProject | null>(null);
+  const [pendingConvertUrl, setPendingConvertUrl] = useState<string | null>(null);
   const [announcements, setAnnouncements] = useState<{ id: string; title: string; message: string; type: string }[]>([]);
 
   // Check route for /admin, #admin, /privacy, or #privacy
@@ -212,10 +213,84 @@ export default function App() {
     }
   }, [currentUser]);
 
+  const createPresetDraftProject = (presetUrl?: string): AppProject | null => {
+    if (!presetUrl) return null;
+    return {
+      id: '',
+      userId: currentUser?.id || 'draft',
+      appName: '',
+      websiteUrl: presetUrl,
+      shortDescription: '',
+      developerName: 'web2app.site',
+      targetPlatform: 'both',
+      iconUrl: '',
+      splashScreen: {
+        bgColor: '#0F172A',
+        durationSeconds: 2,
+        mode: 'dark',
+        titleText: '',
+      },
+      androidConfig: {
+        packageName: 'com.example.app',
+        versionName: '1.0.0',
+        versionCode: 1,
+        minSdk: 24,
+        targetSdk: 35,
+        format: 'apk',
+        orientation: 'portrait',
+        swipeNavigation: true,
+        backButtonBehavior: 'history_or_confirm',
+        pullToRefresh: true,
+        externalLinks: 'browser',
+        allowedDomains: [],
+        fullScreenMode: 'normal',
+      },
+      iosConfig: {
+        bundleId: 'com.example.app',
+        appName: '',
+        version: '1.0.0',
+        buildNumber: 1,
+        orientation: 'portrait',
+        statusBarStyle: 'default',
+        safeAreaHandling: true,
+        externalLinks: 'browser',
+        allowedDomains: [],
+      },
+      permissions: {
+        camera: false,
+        microphone: false,
+        location: false,
+        photos: false,
+        notifications: true,
+        storage: false,
+      },
+      webViewEngine: {
+        javaScriptEnabled: true,
+        domStorageEnabled: true,
+        databaseEnabled: true,
+        geolocationEnabled: false,
+        userAgent: '',
+        allowFileAccess: true,
+        cacheMode: 'default',
+      },
+      status: 'draft',
+      reviewStatus: 'approved',
+      createdAt: new Date().toISOString(),
+      lastModified: new Date().toISOString(),
+    };
+  };
+
   // Auth Actions
   const handleAuthSuccess = (user: UserProfile) => {
     setCurrentUser(user);
-    setActiveTab('dashboard');
+    if (pendingConvertUrl) {
+      const target = pendingConvertUrl;
+      setPendingConvertUrl(null);
+      setEditingProject(createPresetDraftProject(target));
+      setActiveTab('wizard');
+    } else {
+      setActiveTab('dashboard');
+    }
     refreshProjects();
     refreshBuilds();
   };
@@ -228,6 +303,7 @@ export default function App() {
     }
     await api.logout();
     setCurrentUser(null);
+    setPendingConvertUrl(null);
     setActiveTab('landing');
     setProjects([]);
     setBuilds([]);
@@ -236,74 +312,12 @@ export default function App() {
   // App Creation & Editing
   const handleStartNewApp = (presetUrl?: string) => {
     if (!currentUser) {
+      setPendingConvertUrl(presetUrl || null);
+      setAuthModalMode('login');
       setIsAuthModalOpen(true);
       return;
     }
-    setEditingProject(
-      presetUrl
-        ? {
-            id: '',
-            appName: '',
-            websiteUrl: presetUrl,
-            shortDescription: '',
-            developerName: 'web2app.site',
-            targetPlatform: 'both',
-            iconUrl: '',
-            splashScreen: {
-              bgColor: '#0F172A',
-              durationSeconds: 2,
-              mode: 'dark',
-              titleText: '',
-            },
-            androidConfig: {
-              packageName: 'com.example.app',
-              versionName: '1.0.0',
-              versionCode: 1,
-              minSdk: 24,
-              targetSdk: 35,
-              format: 'apk',
-              orientation: 'portrait',
-              swipeNavigation: true,
-              backButtonBehavior: 'history_or_confirm',
-              pullToRefresh: true,
-              externalLinks: 'browser',
-              allowedDomains: [],
-              fullScreenMode: 'normal',
-            },
-            iosConfig: {
-              bundleId: 'com.example.app',
-              appName: '',
-              version: '1.0.0',
-              buildNumber: 1,
-              orientation: 'portrait',
-              statusBarStyle: 'default',
-              safeAreaHandling: true,
-              externalLinks: 'browser',
-              allowedDomains: [],
-            },
-            permissions: {
-              camera: false,
-              microphone: false,
-              location: false,
-              photos: false,
-              notifications: true,
-              storage: false,
-            },
-            webViewEngine: {
-              javaScriptEnabled: true,
-              domStorageEnabled: true,
-              databaseEnabled: true,
-              geolocationEnabled: false,
-              userAgent: '',
-              allowFileAccess: true,
-              cacheMode: 'default',
-            },
-            status: 'draft',
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          }
-        : null
-    );
+    setEditingProject(createPresetDraftProject(presetUrl));
     setActiveTab('wizard');
   };
 
@@ -372,12 +386,24 @@ export default function App() {
           <LandingPageView
             onStartNow={(url) => {
               if (!currentUser) {
+                setPendingConvertUrl(url || null);
+                setAuthModalMode('login');
                 setIsAuthModalOpen(true);
               } else {
                 handleStartNewApp(url);
               }
             }}
-            onOpenAuth={() => setIsAuthModalOpen(true)}
+            onOpenAuth={() => {
+              setAuthModalMode('login');
+              setIsAuthModalOpen(true);
+            }}
+            onPreviewModal={(url, appName) => {
+              const draft = createPresetDraftProject(url);
+              if (draft) {
+                draft.appName = appName || 'Web2App Preview';
+                setPreviewingProject(draft);
+              }
+            }}
           />
         )}
 
@@ -501,6 +527,7 @@ export default function App() {
                 targetPlatform={previewingProject.targetPlatform}
                 splashBg={previewingProject.splashScreen?.bgColor}
                 pullToRefresh={previewingProject.androidConfig?.pullToRefresh}
+                defaultShowQr={true}
                 onClose={() => setPreviewingProject(null)}
               />
             </div>
@@ -512,7 +539,10 @@ export default function App() {
       <AuthModal
         isOpen={isAuthModalOpen}
         initialMode={authModalMode}
-        onClose={() => setIsAuthModalOpen(false)}
+        onClose={() => {
+          setIsAuthModalOpen(false);
+          setPendingConvertUrl(null);
+        }}
         onSuccess={handleAuthSuccess}
       />
 

@@ -1593,6 +1593,7 @@ app.get('/api/webview-proxy', async (req: Request, res: Response) => {
       return res.send(Buffer.from(buffer));
     }
 
+    const finalUrl = upstream.url || rawUrl;
     let html = await upstream.text();
 
     res.removeHeader('X-Frame-Options');
@@ -1601,8 +1602,15 @@ app.get('/api/webview-proxy', async (req: Request, res: Response) => {
     res.removeHeader('Cross-Origin-Opener-Policy');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
 
-    const safeHref = escapeHtml(rawUrl);
-    const baseTag = `<base href="${safeHref}">`;
+    const safeHref = escapeHtml(finalUrl);
+    let targetPath = '/';
+    try {
+      const fp = new URL(finalUrl);
+      targetPath = `${fp.pathname || '/'}${fp.search || ''}${fp.hash || ''}`;
+    } catch {
+      targetPath = '/';
+    }
+    const baseTag = `<base href="${safeHref}"><script>(function(){try{if(window.location&&window.location.pathname==='/api/webview-proxy'){window.history.replaceState(null,'',${JSON.stringify(targetPath)});}}catch(e){}})();</script>`;
     if (/<head[^>]*>/i.test(html)) {
       html = html.replace(/<head[^>]*>/i, (match) => `${match}\n${baseTag}`);
     } else {
