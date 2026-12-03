@@ -595,14 +595,37 @@ Select **Product > Archive** in Xcode to submit to TestFlight or the App Store.
   };
 }
 
+function decodeDataUrlPngBytes(dataUrl?: string): Uint8Array | null {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const match = dataUrl.match(/^data:image\/png;base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+  try {
+    const bin = atob(match[1].replace(/\s+/g, ''));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes.length > 32 ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function createProjectZip(project: AppProject, target: 'android' | 'ios' | 'both'): Promise<Blob> {
   const zip = new JSZip();
+  const iconBytes = decodeDataUrlPngBytes(project.iconUrl);
+  const roundIconBytes = decodeDataUrlPngBytes((project as any).iconRoundUrl) || iconBytes;
 
   if (target === 'android' || target === 'both') {
     const androidFiles = generateAndroidProjectFiles(project);
     const androidFolder = target === 'both' ? zip.folder('android') : zip;
     for (const [filePath, content] of Object.entries(androidFiles)) {
       androidFolder?.file(filePath, content);
+    }
+    if (iconBytes && androidFolder) {
+      const densities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi'];
+      for (const d of densities) {
+        androidFolder.file(`app/src/main/res/mipmap-${d}/ic_launcher.png`, iconBytes);
+        androidFolder.file(`app/src/main/res/mipmap-${d}/ic_launcher_round.png`, roundIconBytes || iconBytes);
+      }
     }
   }
 
@@ -611,6 +634,20 @@ export async function createProjectZip(project: AppProject, target: 'android' | 
     const iosFolder = target === 'both' ? zip.folder('ios') : zip;
     for (const [filePath, content] of Object.entries(iosFiles)) {
       iosFolder?.file(filePath, content);
+    }
+    if (iconBytes && iosFolder) {
+      iosFolder.file('Web2App/Assets.xcassets/AppIcon.appiconset/AppIcon.png', iconBytes);
+      iosFolder.file(
+        'Web2App/Assets.xcassets/AppIcon.appiconset/Contents.json',
+        JSON.stringify(
+          {
+            images: [{ filename: 'AppIcon.png', idiom: 'universal', platform: 'ios', size: '1024x1024' }],
+            info: { author: 'xcode', version: 1 },
+          },
+          null,
+          2
+        )
+      );
     }
   }
 

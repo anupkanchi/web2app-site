@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Navbar } from './components/Navbar';
 import { LandingPageView } from './components/LandingPageView';
 import { DashboardView } from './components/DashboardView';
@@ -12,8 +12,9 @@ import { AuthModal } from './components/AuthModal';
 import { MobileDevicePreview } from './components/MobileDevicePreview';
 import { api } from './lib/api';
 import { supabase } from './lib/supabase';
+import { downloadProjectPackage } from './lib/packageDownloader';
 import { AppProject, BuildJob, Platform, BuildFormat, UserProfile } from './types';
-import { Smartphone, X, ShieldAlert, Heart } from 'lucide-react';
+import { Smartphone, X, ShieldAlert, Heart, Download, CheckCircle2 } from 'lucide-react';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
@@ -29,7 +30,114 @@ export default function App() {
   const [activeBuildId, setActiveBuildId] = useState<string | null>(null);
   const [previewingProject, setPreviewingProject] = useState<AppProject | null>(null);
   const [pendingConvertUrl, setPendingConvertUrl] = useState<string | null>(null);
+  const pendingConvertUrlRef = useRef<string | null>(null);
   const [announcements, setAnnouncements] = useState<{ id: string; title: string; message: string; type: string }[]>([]);
+  const [qrDownloadTask, setQrDownloadTask] = useState<{
+    project: AppProject;
+    format: 'apk' | 'aab' | 'ios' | 'source_zip';
+    status: 'downloading' | 'ready' | 'error';
+    error?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    pendingConvertUrlRef.current = pendingConvertUrl;
+  }, [pendingConvertUrl]);
+
+  // Handle QR code app download links (?download=apk|aab|ios|source_zip) WITHOUT login
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const fmt = (params.get('download') || '').toLowerCase();
+    if (!['apk', 'aab', 'ios', 'source_zip'].includes(fmt)) return;
+
+    const format = fmt as 'apk' | 'aab' | 'ios' | 'source_zip';
+    const rawSite = params.get('websiteUrl') || 'https://www.web2app.site';
+    const safeSite = /^https?:\/\//i.test(rawSite) ? rawSite : `https://${rawSite}`;
+    const appName = params.get('appName') || 'Web2App';
+    const pkg = params.get('pkg') || 'com.web2app.app';
+    const version = params.get('version') || '1.0.0';
+    const minSdk = Math.max(21, Math.min(35, Number(params.get('minSdk')) || 24));
+    const targetSdk = Math.max(minSdk, Math.min(35, Number(params.get('targetSdk')) || 35));
+    const rawOrientation = (params.get('orientation') || 'portrait').toLowerCase();
+    const orientation: 'portrait' | 'landscape' | 'both' =
+      rawOrientation === 'landscape' ? 'landscape' : rawOrientation === 'both' || rawOrientation === 'auto' ? 'both' : 'portrait';
+    const splashBg = params.get('splashBg') || '#4F46E5';
+    const projectId = params.get('projectId') || 'qr_download';
+    const rawIconUrl = params.get('iconUrl') || '';
+    const safeIconUrl = /^https?:\/\//i.test(rawIconUrl) ? rawIconUrl : '';
+
+    const qrProject: AppProject = {
+      id: projectId,
+      userId: 'anonymous',
+      appName,
+      websiteUrl: safeSite,
+      iconUrl: safeIconUrl,
+      shortDescription: '',
+      developerName: 'web2app.site',
+      targetPlatform: format === 'ios' ? 'ios' : 'android',
+      splashScreen: { bgColor: splashBg, durationSeconds: 2, mode: 'dark' },
+      androidConfig: {
+        packageName: pkg,
+        versionName: version,
+        versionCode: 1,
+        minSdk,
+        targetSdk,
+        format: format === 'aab' ? 'aab' : 'apk',
+        orientation,
+        swipeNavigation: true,
+        backButtonBehavior: 'history_or_confirm',
+        pullToRefresh: true,
+        externalLinks: 'browser',
+        allowedDomains: [],
+        fullScreenMode: 'normal',
+      },
+      iosConfig: {
+        bundleId: pkg,
+        appName,
+        version,
+        buildNumber: 1,
+        orientation,
+        statusBarStyle: 'default',
+        safeAreaHandling: true,
+        externalLinks: 'browser',
+        allowedDomains: [],
+      },
+      permissions: {
+        camera: false,
+        microphone: false,
+        location: false,
+        photos: false,
+        notifications: true,
+        storage: false,
+      },
+      webViewEngine: {
+        javaScriptEnabled: true,
+        domStorageEnabled: true,
+        databaseEnabled: true,
+        geolocationEnabled: false,
+        userAgent: '',
+        allowFileAccess: true,
+        cacheMode: 'default',
+      },
+      status: 'ready',
+      reviewStatus: 'approved',
+      createdAt: new Date().toISOString(),
+      lastModified: new Date().toISOString(),
+    };
+
+    setQrDownloadTask({ project: qrProject, format, status: 'downloading' });
+    downloadProjectPackage(qrProject, format)
+      .then(() => {
+        setQrDownloadTask({ project: qrProject, format, status: 'ready' });
+      })
+      .catch((err: any) => {
+        setQrDownloadTask({
+          project: qrProject,
+          format,
+          status: 'error',
+          error: err?.message || 'Tap the button below to download.',
+        });
+      });
+  }, []);
 
   // Check route for /admin, #admin, /privacy, or #privacy
   useEffect(() => {
@@ -170,7 +278,15 @@ export default function App() {
           const synced = await api.syncSupabaseUser(session.user, session.access_token);
           if (!cancelled && synced?.user) {
             setCurrentUser(synced.user);
-            setActiveTab('dashboard');
+            if (pendingConvertUrlRef.current) {
+              const target = pendingConvertUrlRef.current;
+              pendingConvertUrlRef.current = null;
+              setPendingConvertUrl(null);
+              setEditingProject(createPresetDraftProject(target));
+              setActiveTab('wizard');
+            } else {
+              setActiveTab((prev) => (prev === 'wizard' ? prev : 'dashboard'));
+            }
             setIsAuthModalOpen(false);
           }
         } catch (e) {
@@ -379,6 +495,70 @@ export default function App() {
         />
       )}
 
+      {/* Direct QR Scan App Download Banner (No Login Required) */}
+      {qrDownloadTask && (
+        <div
+          id="qr-direct-download-banner"
+          className="bg-emerald-950 text-white border-b border-emerald-800 px-4 py-4 shadow-lg"
+        >
+          <div className="max-w-3xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div className="flex items-center gap-3 text-center sm:text-left">
+              <div className="w-11 h-11 rounded-2xl bg-emerald-600/30 border border-emerald-500/40 flex items-center justify-center shrink-0">
+                {qrDownloadTask.status === 'ready' ? (
+                  <CheckCircle2 className="w-6 h-6 text-emerald-400" />
+                ) : (
+                  <Download className="w-6 h-6 text-emerald-300 animate-bounce" />
+                )}
+              </div>
+              <div>
+                <div className="text-sm font-bold">
+                  {qrDownloadTask.project.appName} (.{qrDownloadTask.format.toUpperCase()})
+                </div>
+                <p className="text-xs text-emerald-200/90 mt-0.5">
+                  {qrDownloadTask.status === 'downloading'
+                    ? 'Preparing your signed mobile package without login...'
+                    : qrDownloadTask.status === 'ready'
+                    ? 'Download started! If your mobile browser did not prompt, tap Download Now.'
+                    : qrDownloadTask.error || 'Tap Download Now to save the app file.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                id="qr-banner-download-now-btn"
+                onClick={async () => {
+                  setQrDownloadTask((prev) => (prev ? { ...prev, status: 'downloading' } : prev));
+                  try {
+                    await downloadProjectPackage(qrDownloadTask.project, qrDownloadTask.format);
+                    setQrDownloadTask((prev) => (prev ? { ...prev, status: 'ready' } : prev));
+                  } catch (err: any) {
+                    setQrDownloadTask((prev) =>
+                      prev ? { ...prev, status: 'error', error: err?.message } : prev
+                    );
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-sm cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download Now</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setQrDownloadTask(null);
+                  window.history.replaceState({}, document.title, window.location.pathname);
+                }}
+                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                title="Dismiss"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Main Routed View Container */}
       <main className="flex-1">
         {/* LANDING PAGE (Public) */}
@@ -527,6 +707,10 @@ export default function App() {
                 targetPlatform={previewingProject.targetPlatform}
                 splashBg={previewingProject.splashScreen?.bgColor}
                 pullToRefresh={previewingProject.androidConfig?.pullToRefresh}
+                iconUrl={previewingProject.iconUrl}
+                packageName={previewingProject.androidConfig?.packageName}
+                version={previewingProject.androidConfig?.versionName}
+                projectId={previewingProject.id}
                 defaultShowQr={true}
                 onClose={() => setPreviewingProject(null)}
               />

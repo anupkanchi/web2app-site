@@ -49,6 +49,7 @@ function isAllowedOrigin(origin: string | undefined): boolean {
       u.hostname === 'localhost' ||
       u.hostname === '127.0.0.1' ||
       u.hostname.endsWith('.run.app') ||
+      u.hostname === 'web2app.site' ||
       u.hostname.endsWith('.web2app.site')
     );
   } catch {
@@ -2169,6 +2170,52 @@ if (!fs.existsSync(ARTIFACTS_DIR)) {
   }
 }
 
+async function resolveIconPngDataUrl(iconUrl?: string): Promise<string | undefined> {
+  if (!iconUrl || typeof iconUrl !== 'string') return undefined;
+  const trimmed = iconUrl.trim();
+  if (/^data:image\/png;base64,/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host === '0.0.0.0' ||
+        host.endsWith('.local') ||
+        host.startsWith('10.') ||
+        host.startsWith('192.168.') ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+        host === '169.254.169.254'
+      ) {
+        return undefined;
+      }
+      const resp = await fetch(parsed.toString(), {
+        signal: AbortSignal.timeout(2500),
+        headers: { Accept: 'image/png,image/*;q=0.8' },
+      });
+      if (!resp.ok) return undefined;
+      const arr = await resp.arrayBuffer();
+      const buf = Buffer.from(arr);
+      if (
+        buf.length > 32 &&
+        buf.length < 4 * 1024 * 1024 &&
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47
+      ) {
+        return `data:image/png;base64,${buf.toString('base64')}`;
+      }
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 app.get('/api/builds/:id/download/:filename', async (req: Request, res: Response) => {
   const { id, filename } = req.params;
   const build = db.builds.find((b) => b.id === id);
@@ -2180,7 +2227,24 @@ app.get('/api/builds/:id/download/:filename', async (req: Request, res: Response
   const isApk = safeFilename.endsWith('.apk');
   const isAab = safeFilename.endsWith('.aab');
 
-  const cachedFilePath = path.join(ARTIFACTS_DIR, `v2_${id}_${safeFilename}`);
+  const configSignature = crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        appName: project?.appName || build.appName || '',
+        pkg: project?.androidConfig?.packageName || '',
+        ver: project?.androidConfig?.versionName || build.version || '',
+        code: project?.androidConfig?.versionCode || 1,
+        url: project?.websiteUrl || '',
+        splash: project?.splashScreen?.bgColor || '',
+        icon: project?.iconUrl || '',
+        perms: project?.permissions || {},
+      })
+    )
+    .digest('hex')
+    .slice(0, 12);
+
+  const cachedFilePath = path.join(ARTIFACTS_DIR, `v3_${id}_${configSignature}_${safeFilename}`);
   if (fs.existsSync(cachedFilePath)) {
     const stat = fs.statSync(cachedFilePath);
     res.setHeader('Content-Disposition', `attachment; filename="${safeFilename}"`);
@@ -2191,6 +2255,8 @@ app.get('/api/builds/:id/download/:filename', async (req: Request, res: Response
 
   try {
     let buffer: Buffer;
+    const resolvedIconUrl = await resolveIconPngDataUrl(project?.iconUrl);
+
     if (isApk) {
       buffer = buildSignedAndroidApk({
         appName: project?.appName || build.appName || 'Web2App',
@@ -2202,6 +2268,8 @@ app.get('/api/builds/:id/download/:filename', async (req: Request, res: Response
         targetSdk: project?.androidConfig?.targetSdk || 35,
         orientation: project?.androidConfig?.orientation || 'portrait',
         splashBgColor: project?.splashScreen?.bgColor || '#4F46E5',
+        iconUrl: resolvedIconUrl,
+        iconRoundUrl: (project as any)?.iconRoundUrl,
         permissions: project?.permissions,
       });
     } else {
@@ -2209,17 +2277,27 @@ app.get('/api/builds/:id/download/:filename', async (req: Request, res: Response
       const safePkg = project?.androidConfig?.packageName || 'com.web2app.app';
       const appName = project?.appName || build.appName || 'Web2App Application';
       const version = build.version || '1.0.0';
-      const targetBytes = artifact?.sizeBytes || (isAab ? 1532000 : 420000);
+      const iconBuf = resolvedIconUrl
+        ? Buffer.from(resolvedIconUrl.replace(/^data:image\/png;base64,/i, ''), 'base64')
+        : null;
 
       if (isAab) {
         zip.file('BundleConfig.pb', JSON.stringify({ bundletool: { version: '1.15.6' } }));
         zip.file('base/manifest/AndroidManifest.xml', `<?xml version="1.0" encoding="utf-8"?><manifest package="${safePkg}" android:versionName="${version}"></manifest>`);
         zip.file('base/assets/web2app.json', JSON.stringify({ appName, packageName: safePkg, version, websiteUrl: project?.websiteUrl || 'https://web2app.site' }, null, 2));
+        if (iconBuf) {
+          zip.file('base/res/mipmap-xxxhdpi-v4/ic_launcher.png', iconBuf);
+          zip.file('base/res/mipmap-xxxhdpi-v4/ic_launcher_round.png', iconBuf);
+        }
       } else {
         zip.file('README.md', `# ${appName} Native Source Project\n\nGenerated by Web2App Studio.\nVersion: ${version}\nPlatform: ${build.platform}\n`);
         zip.file('app/build.gradle', `plugins { id 'com.android.application'; id 'kotlin-android' }\nandroid { namespace '${safePkg}'; compileSdk 35 }`);
         zip.file('app/src/main/AndroidManifest.xml', `<manifest package="${safePkg}"></manifest>`);
         zip.file('app/src/main/java/com/web2app/site/MainActivity.kt', `package ${safePkg}\nimport android.webkit.WebView\n`);
+        if (iconBuf) {
+          zip.file('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png', iconBuf);
+          zip.file('app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png', iconBuf);
+        }
       }
 
       buffer = await zip.generateAsync({
@@ -2257,6 +2335,9 @@ async function generateProjectPackageBuffer(project: any, format: string): Promi
   const isAab = format === 'aab';
   const isIos = format === 'ios';
 
+  const resolvedIconUrl = await resolveIconPngDataUrl(project.iconUrl);
+  const resolvedRoundIconUrl = await resolveIconPngDataUrl(project.iconRoundUrl);
+
   if (isApk) {
     const buffer = buildSignedAndroidApk({
       appName,
@@ -2268,6 +2349,8 @@ async function generateProjectPackageBuffer(project: any, format: string): Promi
       targetSdk: Number(project.androidConfig?.targetSdk || 35),
       orientation: project.androidConfig?.orientation || 'portrait',
       splashBgColor: project.splashScreen?.bgColor || '#4F46E5',
+      iconUrl: resolvedIconUrl,
+      iconRoundUrl: resolvedRoundIconUrl,
       permissions: project.permissions,
     });
     return {
@@ -2280,6 +2363,9 @@ async function generateProjectPackageBuffer(project: any, format: string): Promi
   const zip = new JSZip();
   let filename = `${safeName}-native-source.zip`;
   let contentType = 'application/zip';
+  const iconBuf = resolvedIconUrl
+    ? Buffer.from(resolvedIconUrl.replace(/^data:image\/png;base64,/i, ''), 'base64')
+    : null;
 
   if (isAab) {
     filename = `${safeName}-v${version}.aab`;
@@ -2288,6 +2374,10 @@ async function generateProjectPackageBuffer(project: any, format: string): Promi
     zip.file('BundleConfig.pb', JSON.stringify({ bundletool: { version: '1.15.6' } }));
     zip.file('base/manifest/AndroidManifest.xml', `<?xml version="1.0" encoding="utf-8"?><manifest package="${pkg}" android:versionName="${version}"></manifest>`);
     zip.file('base/assets/web2app.json', JSON.stringify({ appName, packageName: pkg, version, websiteUrl }, null, 2));
+    if (iconBuf) {
+      zip.file('base/res/mipmap-xxxhdpi-v4/ic_launcher.png', iconBuf);
+      zip.file('base/res/mipmap-xxxhdpi-v4/ic_launcher_round.png', iconBuf);
+    }
   } else if (isIos) {
     filename = `${safeName}-iOS-Xcode-v${version}.zip`;
     contentType = 'application/zip';
@@ -2296,6 +2386,9 @@ async function generateProjectPackageBuffer(project: any, format: string): Promi
     zip.file('Web2App/Web2App.swift', `import SwiftUI\n\n@main\nstruct Web2App: App {\n    var body: some Scene {\n        WindowGroup {\n            ContentView()\n        }\n    }\n}\n`);
     zip.file('Web2App/ContentView.swift', `import SwiftUI\nimport WebKit\n\nstruct ContentView: View {\n    var body: some View {\n        Text("${appName}")\n    }\n}\n`);
     zip.file('Web2App/Info.plist', `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${pkg}</string><key>CFBundleName</key><string>${appName}</string></dict></plist>`);
+    if (iconBuf) {
+      zip.file('Web2App/Assets.xcassets/AppIcon.appiconset/AppIcon.png', iconBuf);
+    }
     zip.file('web2app.config.json', JSON.stringify(project, null, 2));
   } else {
     filename = `${safeName}-native-source.zip`;
@@ -2305,6 +2398,11 @@ async function generateProjectPackageBuffer(project: any, format: string): Promi
     zip.file('android/app/src/main/AndroidManifest.xml', `<?xml version="1.0" encoding="utf-8"?><manifest package="${pkg}"></manifest>`);
     zip.file('android/app/build.gradle', `plugins { id 'com.android.application'; id 'kotlin-android' }\nandroid { namespace '${pkg}'; compileSdk 35 }\n`);
     zip.file('ios/Web2App/Web2App.swift', `import SwiftUI\n\n@main\nstruct Web2App: App {\n    var body: some Scene {\n        WindowGroup { Text("${appName}") }\n    }\n}\n`);
+    if (iconBuf) {
+      zip.file('android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png', iconBuf);
+      zip.file('android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png', iconBuf);
+      zip.file('ios/Web2App/Assets.xcassets/AppIcon.appiconset/AppIcon.png', iconBuf);
+    }
     zip.file('web2app.config.json', JSON.stringify(project, null, 2));
   }
 
@@ -2347,12 +2445,14 @@ app.get('/api/projects/:id/download/:format', async (req: Request, res: Response
       const targetSdk = req.query.targetSdk ? Number(req.query.targetSdk) : 35;
       const orientation = req.query.orientation ? String(req.query.orientation) : 'portrait';
       const splashBg = req.query.splashBg ? String(req.query.splashBg) : '#4F46E5';
+      const iconUrl = req.query.iconUrl ? String(req.query.iconUrl) : undefined;
 
       project = {
         id: id || 'draft',
         userId: 'anonymous',
         appName,
         websiteUrl,
+        iconUrl,
         shortDescription: '',
         developerName: 'web2app.site',
         targetPlatform: 'both',

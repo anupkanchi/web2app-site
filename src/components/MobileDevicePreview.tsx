@@ -26,7 +26,8 @@ import {
   Check,
   Download,
 } from 'lucide-react';
-import { UrlValidationResult } from '../types';
+import { AppProject, UrlValidationResult } from '../types';
+import { downloadProjectPackage, getShareableAppDownloadUrl } from '../lib/packageDownloader';
 
 interface MobileDevicePreviewProps {
   url: string;
@@ -34,6 +35,10 @@ interface MobileDevicePreviewProps {
   targetPlatform?: 'android' | 'ios' | 'both';
   splashBg?: string;
   pullToRefresh?: boolean;
+  iconUrl?: string;
+  packageName?: string;
+  version?: string;
+  projectId?: string;
   validationResult?: UrlValidationResult | null;
   className?: string;
   onClose?: () => void;
@@ -47,6 +52,10 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
   targetPlatform = 'both',
   splashBg = '#0F172A',
   pullToRefresh = true,
+  iconUrl,
+  packageName,
+  version,
+  projectId,
   validationResult,
   className = '',
   onClose,
@@ -64,8 +73,10 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
   const [useProxy, setUseProxy] = useState(true);
   const [iframeKey, setIframeKey] = useState(1);
   const [showQrPanel, setShowQrPanel] = useState(defaultShowQr);
+  const [qrMode, setQrMode] = useState<'app_download' | 'website_url'>('app_download');
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [qrCopied, setQrCopied] = useState(false);
+  const [downloadingApk, setDownloadingApk] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
@@ -82,10 +93,84 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
     ? `/api/webview-proxy?url=${encodeURIComponent(formattedUrl)}`
     : formattedUrl;
 
-  // Generate QR code for instant phone scanning
+  const previewProject = {
+    id: projectId || 'draft',
+    userId: 'anonymous',
+    appName: appName || 'Web2App',
+    websiteUrl: formattedUrl,
+    iconUrl: iconUrl || '',
+    developerName: 'web2app.site',
+    targetPlatform,
+    splashScreen: {
+      bgColor: splashBg,
+      durationSeconds: 2,
+      mode: 'dark' as const,
+    },
+    androidConfig: {
+      packageName: packageName || '',
+      versionName: version || '1.0.0',
+      versionCode: 1,
+      minSdk: 24,
+      targetSdk: 35,
+      format: 'apk' as const,
+      orientation: 'portrait' as const,
+      swipeNavigation: true,
+      backButtonBehavior: 'history_or_confirm' as const,
+      pullToRefresh,
+      externalLinks: 'browser' as const,
+      allowedDomains: [],
+      fullScreenMode: 'normal' as const,
+    },
+    iosConfig: {
+      bundleId: packageName || '',
+      appName: appName || 'Web2App',
+      version: version || '1.0.0',
+      buildNumber: 1,
+      orientation: 'portrait' as const,
+      statusBarStyle: 'default' as const,
+      safeAreaHandling: true,
+      externalLinks: 'browser' as const,
+      allowedDomains: [],
+    },
+    permissions: {
+      camera: false,
+      microphone: false,
+      location: false,
+      photos: false,
+      notifications: true,
+      storage: false,
+    },
+    webViewEngine: {
+      javaScriptEnabled: true,
+      domStorageEnabled: true,
+      databaseEnabled: true,
+      geolocationEnabled: false,
+      userAgent: '',
+      allowFileAccess: true,
+      cacheMode: 'default' as const,
+    },
+    status: 'ready' as const,
+    reviewStatus: 'approved' as const,
+    createdAt: new Date().toISOString(),
+    lastModified: new Date().toISOString(),
+  } as AppProject;
+
+  const appDownloadQrUrl = getShareableAppDownloadUrl(previewProject, 'apk');
+  const activeQrTarget = qrMode === 'app_download' ? appDownloadQrUrl : formattedUrl;
+
+  const handleDirectApkDownload = async () => {
+    setDownloadingApk(true);
+    try {
+      await downloadProjectPackage(previewProject, 'apk');
+    } finally {
+      setDownloadingApk(false);
+    }
+  };
+
+  // Generate QR code for instant phone scanning (App APK download or Website URL)
   useEffect(() => {
     let cancelled = false;
-    QRCode.toDataURL(formattedUrl, {
+    QRCode.toDataURL(activeQrTarget, {
       width: 240,
       margin: 2,
       errorCorrectionLevel: 'M',
@@ -103,7 +188,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [formattedUrl]);
+  }, [activeQrTarget]);
 
   // Auto-dismiss loading overlay so simulator is never stuck
   useEffect(() => {
@@ -305,7 +390,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
             {qrDataUrl ? (
               <img
                 src={qrDataUrl}
-                alt={`QR code for ${formattedUrl}`}
+                alt={`QR code for ${activeQrTarget}`}
                 className="w-32 h-32 block"
               />
             ) : (
@@ -315,24 +400,68 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
             )}
           </div>
           <div className="flex-1 min-w-0 text-center sm:text-left space-y-2">
-            <div className="flex items-center justify-center sm:justify-start gap-2">
-              <QrCode className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-              <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                Scan on Your Phone for Instant Testing
-              </h4>
+            <div className="flex flex-wrap items-center justify-center sm:justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <QrCode className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <h4 className="text-xs font-bold text-slate-900 dark:text-white">
+                  {qrMode === 'app_download'
+                    ? 'Scan to Download App (.APK) — No Login'
+                    : 'Scan to Open Target Website'}
+                </h4>
+              </div>
             </div>
+
+            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]">
+              <button
+                type="button"
+                id="qr-mode-download-btn"
+                onClick={() => setQrMode('app_download')}
+                className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                  qrMode === 'app_download'
+                    ? 'bg-emerald-600 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                }`}
+              >
+                Download App (.APK)
+              </button>
+              <button
+                type="button"
+                id="qr-mode-website-btn"
+                onClick={() => setQrMode('website_url')}
+                className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                  qrMode === 'website_url'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                }`}
+              >
+                Open Website URL
+              </button>
+            </div>
+
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-              Point your iPhone or Android camera at this QR code to open the target URL directly on your physical device.
+              {qrMode === 'app_download'
+                ? 'Scan with your Android phone camera to download and install the .APK directly—no login required.'
+                : 'Point your iPhone or Android camera at this QR code to open the website URL on your physical device.'}
             </p>
             <div className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-mono text-slate-700 dark:text-slate-300 truncate">
-              {formattedUrl}
+              {activeQrTarget}
             </div>
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-0.5">
               <button
                 type="button"
+                id="qr-direct-apk-download-btn"
+                onClick={handleDirectApkDownload}
+                disabled={downloadingApk}
+                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{downloadingApk ? 'Building...' : 'Download .APK'}</span>
+              </button>
+              <button
+                type="button"
                 onClick={async () => {
                   try {
-                    await navigator.clipboard.writeText(formattedUrl);
+                    await navigator.clipboard.writeText(activeQrTarget);
                     setQrCopied(true);
                     setTimeout(() => setQrCopied(false), 2000);
                   } catch {
@@ -342,7 +471,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
                 className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 {qrCopied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{qrCopied ? 'Copied!' : 'Copy URL'}</span>
+                <span>{qrCopied ? 'Copied!' : 'Copy Link'}</span>
               </button>
               {qrDataUrl && (
                 <a
@@ -351,13 +480,13 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
                   className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold flex items-center gap-1.5 transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>Save QR PNG</span>
+                  <span>Save QR</span>
                 </a>
               )}
               <button
                 type="button"
                 onClick={() => setShowQrPanel(false)}
-                className="px-2.5 py-1.5 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 text-[11px] font-medium cursor-pointer"
+                className="px-2 py-1.5 rounded-lg text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 text-[11px] font-medium cursor-pointer"
               >
                 Hide
               </button>
@@ -440,7 +569,11 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
             {/* App In-Container Header (Title & Secure Indicator) */}
             <div className="h-9 px-4 flex items-center justify-between border-b border-slate-100 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-900 text-xs">
               <div className="flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300 truncate max-w-[200px]">
-                <Shield className="w-3.5 h-3.5 text-emerald-600" />
+                {iconUrl ? (
+                  <img src={iconUrl} alt={appName} className="w-4 h-4 rounded-sm object-cover shrink-0" />
+                ) : (
+                  <Shield className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                )}
                 <span className="truncate">{appName || 'Mobile App'}</span>
               </div>
               <div className="text-[10px] text-slate-400 font-mono truncate max-w-[120px]">
@@ -455,8 +588,12 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
                   className="absolute inset-0 z-20 flex flex-col items-center justify-center text-white"
                   style={{ backgroundColor: splashBg }}
                 >
-                  <div className="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-md flex items-center justify-center mb-3 shadow-lg">
-                    <Smartphone className="w-6 h-6 text-white animate-pulse" />
+                  <div className="w-14 h-14 rounded-2xl bg-white/10 backdrop-blur-md flex items-center justify-center mb-3 shadow-lg overflow-hidden">
+                    {iconUrl ? (
+                      <img src={iconUrl} alt={appName} className="w-full h-full object-cover" />
+                    ) : (
+                      <Smartphone className="w-6 h-6 text-white animate-pulse" />
+                    )}
                   </div>
                   <div className="font-semibold text-sm">{appName || 'Loading App...'}</div>
                   <div className="text-xs text-white/70 mt-1 flex items-center gap-1.5">

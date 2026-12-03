@@ -21,8 +21,9 @@ import {
 } from 'lucide-react';
 import { MobileDevicePreview } from './MobileDevicePreview';
 import { api } from '../lib/api';
-import { UrlValidationResult } from '../types';
+import { AppProject, UrlValidationResult } from '../types';
 import { deriveWebsiteName, normalizeUrl } from '../lib/websiteInfo';
+import { downloadProjectPackage } from '../lib/packageDownloader';
 
 interface LandingPageViewProps {
   onStartNow: (url?: string) => void;
@@ -41,6 +42,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
   const [previewValidation, setPreviewValidation] = useState<UrlValidationResult | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [previewing, setPreviewing] = useState(false);
+  const [downloadingApk, setDownloadingApk] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
 
   const parseAndNormalizeInput = (raw: string): string | null => {
@@ -112,6 +114,74 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
     const typedNormalized = parseAndNormalizeInput(quickUrl);
     const targetUrl = typedNormalized || previewUrl;
     onStartNow(targetUrl);
+  };
+
+  const handleDownloadApkNoLogin = async () => {
+    const typedNormalized = parseAndNormalizeInput(quickUrl);
+    const targetUrl = typedNormalized || previewUrl;
+    const derivedName = typedNormalized ? deriveWebsiteName(typedNormalized) || 'Web2App' : previewAppName || 'Web2App';
+    setDownloadingApk(true);
+    try {
+      const quickProject = {
+        id: 'quick_apk',
+        userId: 'anonymous',
+        appName: derivedName,
+        websiteUrl: targetUrl,
+        developerName: 'web2app.site',
+        targetPlatform: 'android' as const,
+        splashScreen: { bgColor: '#4F46E5', durationSeconds: 2, mode: 'dark' as const },
+        androidConfig: {
+          packageName: `com.web2app.${derivedName.toLowerCase().replace(/[^a-z0-9]/g, '') || 'app'}`,
+          versionName: '1.0.0',
+          versionCode: 1,
+          minSdk: 24,
+          targetSdk: 35,
+          format: 'apk' as const,
+          orientation: 'portrait' as const,
+          swipeNavigation: true,
+          backButtonBehavior: 'history_or_confirm' as const,
+          pullToRefresh: true,
+          externalLinks: 'browser' as const,
+          allowedDomains: [],
+          fullScreenMode: 'normal' as const,
+        },
+        iosConfig: {
+          bundleId: 'com.web2app.app',
+          appName: derivedName,
+          version: '1.0.0',
+          buildNumber: 1,
+          orientation: 'portrait' as const,
+          statusBarStyle: 'default' as const,
+          safeAreaHandling: true,
+          externalLinks: 'browser' as const,
+          allowedDomains: [],
+        },
+        permissions: {
+          camera: false,
+          microphone: false,
+          location: false,
+          photos: false,
+          notifications: true,
+          storage: false,
+        },
+        webViewEngine: {
+          javaScriptEnabled: true,
+          domStorageEnabled: true,
+          databaseEnabled: true,
+          geolocationEnabled: false,
+          userAgent: '',
+          allowFileAccess: true,
+          cacheMode: 'default' as const,
+        },
+        status: 'ready' as const,
+        reviewStatus: 'approved' as const,
+        createdAt: new Date().toISOString(),
+        lastModified: new Date().toISOString(),
+      } as AppProject;
+      await downloadProjectPackage(quickProject, 'apk');
+    } finally {
+      setDownloadingApk(false);
+    }
   };
 
   const faqs = [
@@ -245,25 +315,37 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               className="w-full max-w-2xl"
             />
 
-            {/* Bottom Convert App CTA (Requires Login) */}
+            {/* Bottom Action Bar: Download APK (No Login) + Convert App (Full Studio) */}
             <div className="w-full mt-6 pt-5 border-t border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 px-2">
               <div className="text-center sm:text-left">
                 <div className="text-sm font-bold text-slate-900 dark:text-white">
-                  Ready to convert {previewUrl.replace(/^https?:\/\//i, '')} into a mobile app?
+                  Ready to turn {previewUrl.replace(/^https?:\/\//i, '')} into a mobile app?
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Sign in or create a free account to customize icons, permissions, and build your APK/AAB or iOS app.
+                  Download an instant Android .APK right away without signing in, or sign in to customize icons &amp; iOS builds.
                 </p>
               </div>
-              <button
-                id="landing-convert-app-btn"
-                type="button"
-                onClick={handleConvertClick}
-                className="w-full sm:w-auto py-3.5 px-7 rounded-xl font-bold text-sm bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white shadow-lg shadow-indigo-600/25 transition-all flex items-center justify-center gap-2 cursor-pointer shrink-0 whitespace-nowrap"
-              >
-                <span>Convert App</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
+              <div className="w-full sm:w-auto flex flex-col sm:flex-row items-center gap-2.5 shrink-0">
+                <button
+                  id="landing-download-apk-btn"
+                  type="button"
+                  onClick={handleDownloadApkNoLogin}
+                  disabled={downloadingApk}
+                  className="w-full sm:w-auto py-3.5 px-5 rounded-xl font-bold text-sm bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white shadow-lg shadow-emerald-600/20 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{downloadingApk ? 'Building APK...' : 'Download .APK'}</span>
+                </button>
+                <button
+                  id="landing-convert-app-btn"
+                  type="button"
+                  onClick={handleConvertClick}
+                  className="w-full sm:w-auto py-3.5 px-6 rounded-xl font-bold text-sm bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white shadow-lg shadow-indigo-600/25 transition-all flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                >
+                  <span>Convert App</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
             </div>
           </div>
         </div>

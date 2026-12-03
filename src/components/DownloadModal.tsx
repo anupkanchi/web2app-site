@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import QRCode from 'qrcode';
 import {
   X,
   Download,
@@ -12,9 +13,14 @@ import {
   AlertCircle,
   ChevronDown,
   ChevronUp,
+  QrCode,
 } from 'lucide-react';
 import { AppProject } from '../types';
-import { downloadProjectPackage, getProjectDownloadUrl } from '../lib/packageDownloader';
+import {
+  downloadProjectPackage,
+  getProjectDownloadUrl,
+  getShareableAppDownloadUrl,
+} from '../lib/packageDownloader';
 
 interface DownloadModalProps {
   isOpen: boolean;
@@ -31,6 +37,30 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
   const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
+  const [showQrInstall, setShowQrInstall] = useState(true);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+
+  const shareableApkUrl = getShareableAppDownloadUrl(project, 'apk');
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    QRCode.toDataURL(shareableApkUrl, {
+      width: 200,
+      margin: 2,
+      errorCorrectionLevel: 'M',
+      color: { dark: '#0f172a', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, shareableApkUrl]);
 
   if (!isOpen) return null;
 
@@ -137,6 +167,49 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
             </div>
           )}
 
+          {/* Scan QR to Download App (.APK) on Phone Without Login */}
+          <div className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60">
+            <button
+              type="button"
+              onClick={() => setShowQrInstall((prev) => !prev)}
+              className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-2">
+                <QrCode className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                <span className="text-xs font-bold text-slate-900 dark:text-white">
+                  Scan QR to Install .APK on Phone (No Login Required)
+                </span>
+              </div>
+              {showQrInstall ? (
+                <ChevronUp className="w-4 h-4 text-slate-400" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400" />
+              )}
+            </button>
+            {showQrInstall && (
+              <div className="mt-3 flex flex-col sm:flex-row items-center gap-3">
+                <div className="p-1.5 bg-white rounded-lg border border-slate-200 shrink-0">
+                  {qrDataUrl ? (
+                    <img src={qrDataUrl} alt="Scan to download APK" className="w-24 h-24 block" />
+                  ) : (
+                    <div className="w-24 h-24 flex items-center justify-center text-[10px] text-slate-400">
+                      Loading...
+                    </div>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1 text-center sm:text-left min-w-0 flex-1">
+                  <p className="leading-relaxed">
+                    Scan this code on your Android device to immediately download and install{' '}
+                    <strong>{project.appName}</strong> without signing in.
+                  </p>
+                  <div className="px-2 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[10px] truncate text-slate-500">
+                    {shareableApkUrl}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Option 1: Android APK */}
           <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-600 bg-slate-50/60 dark:bg-slate-850/60 transition-all space-y-2.5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -160,8 +233,10 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
                     <a
                       href={downloadLinks.apk.url}
                       download={downloadLinks.apk.filename}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        handleDownload('apk');
+                      }}
                       className="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline inline-flex items-center gap-1 font-medium"
                     >
                       Direct Link <ExternalLink className="w-2.5 h-2.5" />
@@ -228,8 +303,10 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
                   <a
                     href={downloadLinks.aab.url}
                     download={downloadLinks.aab.filename}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      handleDownload('aab');
+                    }}
                     className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline inline-flex items-center gap-1 font-medium"
                   >
                     Direct Link <ExternalLink className="w-2.5 h-2.5" />
@@ -275,8 +352,10 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
                   <a
                     href={downloadLinks.ios.url}
                     download={downloadLinks.ios.filename}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      handleDownload('ios');
+                    }}
                     className="text-[11px] text-slate-600 dark:text-slate-400 hover:underline inline-flex items-center gap-1 font-medium"
                   >
                     Direct Link <ExternalLink className="w-2.5 h-2.5" />
@@ -322,8 +401,10 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
                   <a
                     href={downloadLinks.source_zip.url}
                     download={downloadLinks.source_zip.filename}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      handleDownload('source_zip');
+                    }}
                     className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 font-medium"
                   >
                     Direct Link <ExternalLink className="w-2.5 h-2.5" />

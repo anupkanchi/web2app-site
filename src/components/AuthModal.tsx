@@ -308,12 +308,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         {/* Modal Header */}
         <div className="px-6 pt-6 pb-4 border-b border-slate-100 dark:border-slate-800">
-          <div className="flex items-center gap-2 mb-2">
+          <div className="flex items-center gap-2 mb-2 pr-10">
             <span className="p-1.5 rounded-lg text-white bg-indigo-600 shadow-sm shadow-indigo-600/30">
               <ShieldCheck className="w-4 h-4" />
             </span>
             <span className="font-bold text-slate-900 dark:text-white text-base">Web2App Studio</span>
-            <span className="ml-auto text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60 flex items-center gap-1">
+            <span className="ml-auto text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60 flex items-center gap-1 whitespace-nowrap">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
               Supabase Auth
             </span>

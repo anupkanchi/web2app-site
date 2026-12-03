@@ -367,7 +367,7 @@ export const AppWizard: React.FC<AppWizardProps> = ({
     setProject((prev) => ({ ...prev, developerName: 'web2app.site' }));
   };
 
-  // Icon Upload & Dimension Verification
+  // Icon Upload & Dimension Verification (always converts PNG/JPG/WebP -> crisp 512x512 PNG data URL)
   const handleIconUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -384,6 +384,7 @@ export const AppWizard: React.FC<AppWizardProps> = ({
 
     const reader = new FileReader();
     reader.onload = (event) => {
+      const rawDataUrl = event.target?.result as string;
       const img = new Image();
       img.onload = () => {
         if (img.width < 512 || img.height < 512) {
@@ -393,12 +394,43 @@ export const AppWizard: React.FC<AppWizardProps> = ({
         } else {
           setIconDimensionWarning(null);
         }
-        setIconPreview(event.target?.result as string);
-        setProject((prev) => ({ ...prev, iconUrl: event.target?.result as string }));
+
+        // Convert to a clean 512x512 RGBA PNG so Android mipmap/ic_launcher.png always receives valid PNG bytes
+        const targetSize = 512;
+        const canvas = document.createElement('canvas');
+        canvas.width = targetSize;
+        canvas.height = targetSize;
+        const ctx = canvas.getContext('2d');
+        let pngDataUrl = rawDataUrl;
+        if (ctx) {
+          ctx.clearRect(0, 0, targetSize, targetSize);
+          const scale = Math.min(targetSize / img.width, targetSize / img.height);
+          const drawW = img.width * scale;
+          const drawH = img.height * scale;
+          const dx = (targetSize - drawW) / 2;
+          const dy = (targetSize - drawH) / 2;
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+          ctx.drawImage(img, dx, dy, drawW, drawH);
+          pngDataUrl = canvas.toDataURL('image/png');
+        }
+
+        setIconPreview(pngDataUrl);
+        setProject((prev) => ({ ...prev, iconUrl: pngDataUrl }));
       };
-      img.src = event.target?.result as string;
+      img.onerror = () => {
+        setIconDimensionWarning('Could not decode image file. Please try another PNG, JPG, or WebP.');
+      };
+      img.src = rawDataUrl;
     };
     reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleClearIcon = () => {
+    setIconPreview(null);
+    setIconDimensionWarning(null);
+    setProject((prev) => ({ ...prev, iconUrl: '' }));
   };
 
   // Preset Icons Generator
@@ -884,6 +916,15 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                         />
                       </label>
                       <p className="text-[11px] text-slate-400 mt-1">PNG, JPG, or WebP up to 3MB</p>
+                      {iconPreview && (
+                        <button
+                          type="button"
+                          onClick={handleClearIcon}
+                          className="mt-2 text-[11px] text-rose-500 hover:text-rose-600 font-medium underline cursor-pointer"
+                        >
+                          Remove custom icon
+                        </button>
+                      )}
                     </div>
 
                     {iconDimensionWarning && (
@@ -1912,8 +1953,10 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                         <a
                           href={getProjectDownloadUrl((project || { appName: 'app' }) as AppProject, 'apk')}
                           download={`${(project.appName || 'app').toLowerCase().replace(/[^a-z0-9_-]/g, '_')}-v${project.androidConfig?.versionName || '1.0.0'}.apk`}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            downloadProjectPackage(project as AppProject, 'apk');
+                          }}
                           className="text-[11px] text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1 font-medium"
                         >
                           Direct link <ExternalLink className="w-2.5 h-2.5" />
@@ -2109,7 +2152,16 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                 </button>
               </div>
               <MobileDevicePreview
-                project={project as AppProject}
+                url={project.websiteUrl || 'https://web2app.site'}
+                appName={project.appName || 'Mobile App'}
+                targetPlatform={project.targetPlatform || 'both'}
+                splashBg={project.splashScreen?.bgColor || '#0F172A'}
+                pullToRefresh={project.androidConfig?.pullToRefresh ?? true}
+                iconUrl={project.iconUrl}
+                packageName={project.androidConfig?.packageName}
+                version={project.androidConfig?.versionName}
+                projectId={project.id}
+                defaultShowQr={true}
                 onClose={() => setShowInlinePreview(false)}
               />
             </div>

@@ -13,6 +13,8 @@ export interface ApkBuildConfig {
   targetSdk: number;
   orientation: 'portrait' | 'landscape' | 'auto' | string;
   splashBgColor?: string;
+  iconUrl?: string;
+  iconRoundUrl?: string;
   permissions?: {
     camera?: boolean;
     microphone?: boolean;
@@ -393,6 +395,30 @@ export function generateLauncherIconPng(bgHex = '#4F46E5', size = 192): Buffer {
   ]);
 }
 
+function decodePngDataUrl(input?: string): Buffer | null {
+  if (!input || typeof input !== 'string') return null;
+  const match = input.match(/^data:image\/png;base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+  try {
+    const buf = Buffer.from(match[1].replace(/\s+/g, ''), 'base64');
+    if (buf.length < 32) return null;
+    // Verify PNG magic signature & IHDR chunk
+    const isPng =
+      buf[0] === 0x89 &&
+      buf[1] === 0x50 &&
+      buf[2] === 0x4e &&
+      buf[3] === 0x47 &&
+      buf[4] === 0x0d &&
+      buf[5] === 0x0a &&
+      buf[6] === 0x1a &&
+      buf[7] === 0x0a &&
+      buf.toString('ascii', 12, 16) === 'IHDR';
+    return isPng ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // UTF-16LE String Pool Encoder (Used by both AXML & resources.arsc)
 // ---------------------------------------------------------------------------
@@ -464,6 +490,7 @@ const RESOURCE_ATTRS: Array<[string, number]> = [
   ['hardwareAccelerated', 0x010102d3],
   ['supportsRtl', 0x010103af],
   ['usesCleartextTraffic', 0x010104ec],
+  ['roundIcon', 0x0101052c],
   ['compileSdkVersion', 0x01010572],
   ['compileSdkVersionCodename', 0x01010573],
 ];
@@ -602,11 +629,12 @@ export function encodeBinaryAndroidManifest(cfg: ApkBuildConfig): Buffer {
     pushEndElem('uses-permission');
   }
 
-  // <application android:theme="@android:style/Theme.NoTitleBar" android:label="@string/app_name" android:icon="@mipmap/ic_launcher" ...>
+  // <application android:theme="@android:style/Theme.NoTitleBar" android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" ...>
   pushStartElem('application', [
     { ns: ANDROID_NS, name: 'theme', valueType: 0x01, intValue: 0x01030006 },
     { ns: ANDROID_NS, name: 'label', valueType: 0x01, intValue: 0x7f020000 },
     { ns: ANDROID_NS, name: 'icon', valueType: 0x01, intValue: 0x7f010000 },
+    { ns: ANDROID_NS, name: 'roundIcon', valueType: 0x01, intValue: 0x7f010001 },
     { ns: ANDROID_NS, name: 'allowBackup', valueType: 0x12, intValue: 0xffffffff | 0 },
     { ns: ANDROID_NS, name: 'hardwareAccelerated', valueType: 0x12, intValue: 0xffffffff | 0 },
     { ns: ANDROID_NS, name: 'supportsRtl', valueType: 0x12, intValue: 0xffffffff | 0 },
@@ -665,30 +693,37 @@ export function encodeBinaryAndroidManifest(cfg: ApkBuildConfig): Buffer {
 export function encodeResourcesArsc(packageName: string, appName: string): Buffer {
   const pkg = sanitizePackageName(packageName);
   const iconPath = 'res/mipmap-xxxhdpi-v4/ic_launcher.png';
+  const roundIconPath = 'res/mipmap-xxxhdpi-v4/ic_launcher_round.png';
   const safeAppName = appName || 'Web2App';
 
-  const globalPool = encodeStringPoolUtf16([iconPath, safeAppName]);
+  const globalPool = encodeStringPoolUtf16([iconPath, roundIconPath, safeAppName]);
   const typeStrings = encodeStringPoolUtf16(['mipmap', 'string']);
-  const keyStrings = encodeStringPoolUtf16(['ic_launcher', 'app_name']);
+  const keyStrings = encodeStringPoolUtf16(['ic_launcher', 'ic_launcher_round', 'app_name']);
 
-  const buildSingleEntryTypeChunks = (typeId: number, keyIdx: number, globalStringIdx: number): Buffer => {
+  const buildTypeChunks = (
+    typeId: number,
+    entries: Array<{ keyIdx: number; globalStringIdx: number }>
+  ): Buffer => {
+    const entryCount = entries.length;
     // ResTable_typeSpec (0x0202)
-    const spec = Buffer.alloc(20);
+    const specSize = 16 + entryCount * 4;
+    const spec = Buffer.alloc(specSize);
     spec.writeUInt16LE(0x0202, 0);
     spec.writeUInt16LE(16, 2);
-    spec.writeUInt32LE(20, 4);
+    spec.writeUInt32LE(specSize, 4);
     spec[8] = typeId;
     spec[9] = 0;
     spec.writeUInt16LE(0, 10);
-    spec.writeUInt32LE(1, 12); // entryCount
-    spec.writeUInt32LE(0, 16); // flags = 0
+    spec.writeUInt32LE(entryCount, 12);
+    // flags remain 0
 
-    // ResTable_type (0x0201) with 64-byte ResTable_config
+    // ResTable_type (0x0201) with 64-byte ResTable_config (default config matches all DPIs)
     const configSize = 64;
     const typeHeaderSize = 20 + configSize; // 84 bytes
-    const entriesStart = typeHeaderSize + 4; // 88 bytes (1 uint32 offset)
+    const offsetsSize = entryCount * 4;
+    const entriesStart = typeHeaderSize + offsetsSize;
     const entrySize = 16; // ResTable_entry (8) + Res_value (8)
-    const typeTotalSize = entriesStart + entrySize; // 104 bytes
+    const typeTotalSize = entriesStart + entryCount * entrySize;
 
     const t = Buffer.alloc(typeTotalSize);
     t.writeUInt16LE(0x0201, 0);
@@ -697,27 +732,34 @@ export function encodeResourcesArsc(packageName: string, appName: string): Buffe
     t[8] = typeId;
     t[9] = 0; // flags
     t.writeUInt16LE(0, 10); // res
-    t.writeUInt32LE(1, 12); // entryCount
+    t.writeUInt32LE(entryCount, 12);
     t.writeUInt32LE(entriesStart, 16);
     t.writeUInt32LE(configSize, 20); // ResTable_config.size = 64
 
-    // Offset array [0]
-    t.writeUInt32LE(0, typeHeaderSize);
+    entries.forEach((entry, i) => {
+      const relOff = i * entrySize;
+      t.writeUInt32LE(relOff, typeHeaderSize + i * 4);
 
-    // ResTable_entry (8 bytes) + Res_value (8 bytes) at entriesStart
-    t.writeUInt16LE(8, entriesStart); // entry.size
-    t.writeUInt16LE(0, entriesStart + 2); // entry.flags
-    t.writeUInt32LE(keyIdx, entriesStart + 4); // entry.key
-    t.writeUInt16LE(8, entriesStart + 8); // Res_value.size
-    t[entriesStart + 10] = 0; // res0
-    t[entriesStart + 11] = 0x03; // TYPE_STRING
-    t.writeUInt32LE(globalStringIdx, entriesStart + 12);
+      const off = entriesStart + relOff;
+      t.writeUInt16LE(8, off); // entry.size
+      t.writeUInt16LE(0, off + 2); // entry.flags
+      t.writeUInt32LE(entry.keyIdx, off + 4); // entry.key
+      t.writeUInt16LE(8, off + 8); // Res_value.size
+      t[off + 10] = 0; // res0
+      t[off + 11] = 0x03; // TYPE_STRING
+      t.writeUInt32LE(entry.globalStringIdx, off + 12);
+    });
 
     return Buffer.concat([spec, t]);
   };
 
-  const mipmapTypeChunks = buildSingleEntryTypeChunks(1, 0, 0); // 0x7f010000 -> iconPath
-  const stringTypeChunks = buildSingleEntryTypeChunks(2, 1, 1); // 0x7f020000 -> safeAppName
+  const mipmapTypeChunks = buildTypeChunks(1, [
+    { keyIdx: 0, globalStringIdx: 0 }, // 0x7f010000 -> iconPath
+    { keyIdx: 1, globalStringIdx: 1 }, // 0x7f010001 -> roundIconPath
+  ]);
+  const stringTypeChunks = buildTypeChunks(2, [
+    { keyIdx: 2, globalStringIdx: 2 }, // 0x7f020000 -> safeAppName
+  ]);
 
   const pkgHeaderSize = 288;
   const typeStringsOffset = pkgHeaderSize;
@@ -737,7 +779,7 @@ export function encodeResourcesArsc(packageName: string, appName: string): Buffe
   pkgHeader.writeUInt32LE(typeStringsOffset, 268);
   pkgHeader.writeUInt32LE(2, 272); // lastPublicType
   pkgHeader.writeUInt32LE(keyStringsOffset, 276);
-  pkgHeader.writeUInt32LE(2, 280); // lastPublicKey
+  pkgHeader.writeUInt32LE(3, 280); // lastPublicKey
   pkgHeader.writeUInt32LE(0, 284); // typeIdOffset
 
   const pkgChunk = Buffer.concat([pkgHeader, pkgBody]);
@@ -1473,7 +1515,9 @@ export function buildSignedAndroidApk(cfg: ApkBuildConfig): Buffer {
   const manifestBin = encodeBinaryAndroidManifest({ ...cfg, packageName: pkg, minSdk });
   const resourcesBin = encodeResourcesArsc(pkg, cfg.appName);
   const classesDexBin = encodeClassesDex(pkg, cfg.websiteUrl);
-  const iconPngBin = generateLauncherIconPng(cfg.splashBgColor || '#4F46E5', 192);
+  const customIconPng = decodePngDataUrl(cfg.iconUrl);
+  const iconPngBin = customIconPng || generateLauncherIconPng(cfg.splashBgColor || '#4F46E5', 192);
+  const roundIconPngBin = decodePngDataUrl(cfg.iconRoundUrl) || iconPngBin;
   const webConfigBin = Buffer.from(
     JSON.stringify(
       {
@@ -1484,6 +1528,7 @@ export function buildSignedAndroidApk(cfg: ApkBuildConfig): Buffer {
         websiteUrl: cfg.websiteUrl,
         minSdk,
         targetSdk: cfg.targetSdk || 35,
+        hasCustomIcon: Boolean(customIconPng),
         signed: ['v1-JAR', 'v2-APK', 'v3-APK'],
         builtAt: new Date().toISOString(),
       },
@@ -1499,6 +1544,7 @@ export function buildSignedAndroidApk(cfg: ApkBuildConfig): Buffer {
     { name: 'assets/web2app.json', data: webConfigBin, store: false },
     { name: 'classes.dex', data: classesDexBin, store: false },
     { name: 'res/mipmap-xxxhdpi-v4/ic_launcher.png', data: iconPngBin, store: true, align: 4 },
+    { name: 'res/mipmap-xxxhdpi-v4/ic_launcher_round.png', data: roundIconPngBin, store: true, align: 4 },
     { name: 'resources.arsc', data: resourcesBin, store: true, align: 4 },
   ];
 
