@@ -2529,7 +2529,7 @@ async function resolveIconPngDataUrl(iconUrl?: string): Promise<string | undefin
       const buf = Buffer.from(arr);
       if (
         buf.length > 32 &&
-        buf.length < 4 * 1024 * 1024 &&
+        buf.length <= 10 * 1024 * 1024 &&
         buf[0] === 0x89 &&
         buf[1] === 0x50 &&
         buf[2] === 0x4e &&
@@ -2881,8 +2881,8 @@ app.post('/api/apk/inspect', (req: Request, res: Response) => {
 function sanitizeShareIconUrl(raw?: unknown): string {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 3 * 1024 * 1024) return '';
-  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
+  if (!trimmed || trimmed.length > 14 * 1024 * 1024) return '';
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
     return trimmed;
   }
   if (/^https?:\/\//i.test(trimmed) && isSafeExternalUrl(trimmed)) {

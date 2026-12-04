@@ -220,11 +220,11 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
     setIconError(null);
 
     if (!file.type.startsWith('image/')) {
-      setIconError('Please upload a PNG, JPG, or WebP image.');
+      setIconError('Please upload an image file (PNG, JPG, WebP, GIF, or SVG).');
       return;
     }
-    if (file.size > 3 * 1024 * 1024) {
-      setIconError('Icon file size must be under 3MB.');
+    if (file.size > 10 * 1024 * 1024) {
+      setIconError('Icon file size must be under 10MB.');
       return;
     }
 
@@ -837,7 +837,7 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
                               <span>{iconUrl ? 'Change App Icon' : 'Upload App Icon'}</span>
                               <input
                                 type="file"
-                                accept="image/png, image/jpeg, image/webp"
+                                accept="image/*"
                                 onChange={handleIconFileChange}
                                 className="hidden"
                               />
@@ -854,7 +854,7 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
                             )}
                           </div>
                           <p className="text-[10px] text-slate-400">
-                            Crop, zoom &amp; rotate into 512px PNG for .APK, .AAB &amp; iOS QR downloads
+                            Any image size up to 10MB — crop, zoom &amp; rotate into 512px PNG for .APK, .AAB &amp; iOS QR downloads
                           </p>
                         </div>
                       </div>
@@ -1011,7 +1011,7 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
                               <span>{iconUrl ? 'Upload New Brand Icon' : 'Upload App Icon'}</span>
                               <input
                                 type="file"
-                                accept="image/png, image/jpeg, image/webp"
+                                accept="image/*"
                                 onChange={handleIconFileChange}
                                 className="hidden"
                               />
@@ -1042,7 +1042,7 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
                             )}
                           </div>
                           <p className="text-[10px] text-slate-400">
-                            Updated icon embeds directly in .APK, .AAB, iOS &amp; QR scan downloads
+                            Any image size up to 10MB — embeds directly in .APK, .AAB, iOS &amp; QR scan downloads
                           </p>
                         </div>
                       </div>

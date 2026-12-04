@@ -93,7 +93,7 @@ export const IconCropModal: React.FC<IconCropModalProps> = ({
       }
       if (cancelled) return;
       if (!img || img.width <= 0 || img.height <= 0) {
-        setLoadError('Unable to load this image into the crop editor. Try uploading a PNG, JPG, or WebP file.');
+        setLoadError('Unable to load this image into the crop editor. Try another image file under 10MB.');
         return;
       }
       loadedImgRef.current = img;

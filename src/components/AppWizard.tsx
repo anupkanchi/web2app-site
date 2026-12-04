@@ -392,12 +392,12 @@ export const AppWizard: React.FC<AppWizardProps> = ({
     if (!file) return;
 
     if (!file.type.startsWith('image/')) {
-      setIconDimensionWarning('Please upload an image file (PNG, JPG, WebP).');
+      setIconDimensionWarning('Please upload an image file (PNG, JPG, WebP, GIF, or SVG).');
       return;
     }
 
-    if (file.size > 3 * 1024 * 1024) {
-      setIconDimensionWarning('File size exceeds 3MB limit.');
+    if (file.size > 10 * 1024 * 1024) {
+      setIconDimensionWarning('Icon file size must be under 10MB.');
       return;
     }
 
@@ -406,18 +406,12 @@ export const AppWizard: React.FC<AppWizardProps> = ({
       const rawDataUrl = event.target?.result as string;
       const img = new Image();
       img.onload = () => {
-        if (img.width < 512 || img.height < 512) {
-          setIconDimensionWarning(
-            `Image is ${img.width}x${img.height}px. For optimal quality across Google Play (512x512) and App Store (1024x1024), 1024x1024px PNG is recommended.`
-          );
-        } else {
-          setIconDimensionWarning(null);
-        }
+        setIconDimensionWarning(null);
         setRawUploadedIconSrc(rawDataUrl);
         setCropModalSrc(rawDataUrl);
       };
       img.onerror = () => {
-        setIconDimensionWarning('Could not decode image file. Please try another PNG, JPG, or WebP.');
+        setIconDimensionWarning('Could not decode image file. Please try another image.');
       };
       img.src = rawDataUrl;
     };
@@ -931,7 +925,7 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
-                      Upload Custom Icon (Recommended 1024x1024 PNG)
+                      Upload Custom Icon (Any Size — Crop &amp; Zoom to Fit)
                     </label>
                     <div className="p-4 border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl flex flex-col items-center justify-center text-center bg-slate-50 dark:bg-slate-800/50 hover:bg-slate-100/60 dark:hover:bg-slate-800 transition-colors">
                       <Upload className="w-8 h-8 text-slate-400 mb-2" />
@@ -943,12 +937,12 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                         <input
                           id="icon-upload-input"
                           type="file"
-                          accept="image/png, image/jpeg, image/webp"
+                          accept="image/*"
                           onChange={handleIconUpload}
                           className="hidden"
                         />
                       </label>
-                      <p className="text-[11px] text-slate-400 mt-1">PNG, JPG, or WebP up to 3MB</p>
+                      <p className="text-[11px] text-slate-400 mt-1">Any image size up to 10MB (auto-formatted on apply)</p>
                       {iconPreview && (
                         <div className="mt-2.5 flex items-center justify-center gap-3">
                           <button
