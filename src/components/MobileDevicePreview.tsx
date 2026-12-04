@@ -27,7 +27,11 @@ import {
   Download,
 } from 'lucide-react';
 import { AppProject, UrlValidationResult } from '../types';
-import { downloadProjectPackage, getShareableAppDownloadUrl } from '../lib/packageDownloader';
+import {
+  downloadProjectPackage,
+  getShareableAppDownloadUrl,
+  registerShareableProjectSnapshot,
+} from '../lib/packageDownloader';
 
 interface MobileDevicePreviewProps {
   url: string;
@@ -38,6 +42,7 @@ interface MobileDevicePreviewProps {
   iconUrl?: string;
   packageName?: string;
   version?: string;
+  versionCode?: number;
   projectId?: string;
   validationResult?: UrlValidationResult | null;
   className?: string;
@@ -55,6 +60,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
   iconUrl,
   packageName,
   version,
+  versionCode,
   projectId,
   validationResult,
   className = '',
@@ -123,7 +129,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
     androidConfig: {
       packageName: packageName || '',
       versionName: version || '1.0.0',
-      versionCode: 1,
+      versionCode: versionCode || 1,
       minSdk: 24,
       targetSdk: 35,
       format: 'apk' as const,
@@ -139,7 +145,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
       bundleId: packageName || '',
       appName: appName || 'Web2App',
       version: version || '1.0.0',
-      buildNumber: 1,
+      buildNumber: versionCode || 1,
       orientation: 'portrait' as const,
       statusBarStyle: 'default' as const,
       safeAreaHandling: true,
@@ -169,7 +175,22 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
     lastModified: new Date().toISOString(),
   } as AppProject;
 
-  const appDownloadQrUrl = getShareableAppDownloadUrl(previewProject, 'apk');
+  const [qrShareId, setQrShareId] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (!showQrPanel || qrMode !== 'app_download') return;
+    let cancelled = false;
+    registerShareableProjectSnapshot(previewProject)
+      .then((sid) => {
+        if (!cancelled) setQrShareId(sid);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showQrPanel, qrMode, iconUrl, appName, formattedUrl, packageName, version, versionCode, projectId, splashBg]);
+
+  const appDownloadQrUrl = getShareableAppDownloadUrl(previewProject, 'apk', qrShareId);
   const activeQrTarget = qrMode === 'app_download' ? appDownloadQrUrl : formattedUrl;
 
   const handleDirectApkDownload = async () => {

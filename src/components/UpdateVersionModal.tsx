@@ -18,8 +18,20 @@ import {
   ChevronDown,
   ChevronUp,
   Smartphone,
+  Upload,
+  RotateCcw,
+  Bell,
+  Layers,
+  Cpu,
+  Palette,
 } from 'lucide-react';
-import { AppProject, Platform } from '../types';
+import {
+  AndroidConfig,
+  AppProject,
+  Platform,
+  SplashScreenConfig,
+  WebViewEngineConfig,
+} from '../types';
 import { api } from '../lib/api';
 import { downloadProjectPackage } from '../lib/packageDownloader';
 
@@ -94,6 +106,7 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
       label: string;
       version: string;
       shortHint: string;
+      formTitle: string;
       description: string;
       defaultNotes: string;
     }
@@ -102,6 +115,7 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
       label: 'Patch',
       version: patchVersion,
       shortHint: 'Fixes, URL & cache tweaks',
+      formTitle: 'Patch Maintenance Fields',
       description:
         'Use a Patch update for small maintenance fixes, broken link repairs, minor website URL adjustments, cache rules, and under-the-hood performance improvements that keep existing functionality intact. Because the Package ID stays locked alongside your existing signing key, this release installs cleanly over the current version without disrupting user sessions or data.',
       defaultNotes: `Patch v${patchVersion} release with maintenance fixes, URL/cache tuning, and performance improvements.`,
@@ -110,6 +124,7 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
       label: 'Minor',
       version: minorVersion,
       shortHint: 'Features, icon & name tweaks',
+      formTitle: 'Minor Visual Refresh & Feature Fields',
       description:
         'Use a Minor update when adding backward-compatible features or visual refreshes such as an updated App Icon, minor App Name tweaks, splash screen changes, push notifications, or native navigation bars. Even with refreshed branding and new capabilities, the Package ID stays locked so existing users receive a seamless in-place upgrade rather than installing a separate app.',
       defaultNotes: `Minor v${minorVersion} update introducing refreshed branding and backward-compatible enhancements.`,
@@ -118,9 +133,10 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
       label: 'Major',
       version: majorVersion,
       shortHint: 'Rebrands, new domain & SDK',
+      formTitle: 'Major Rebrand & Core Architecture Fields',
       description:
         "Use a Major update for significant architectural shifts, full rebrands involving both a new App Name and App Icon, pointing the app to a completely new domain, or upgrading core SDK requirements. Despite these sweeping changes to the app's identity and foundation, the Package ID stays locked to preserve your app store listing, reviews, and existing user base during the transition.",
-      defaultNotes: `Major v${majorVersion} release featuring refreshed identity, updated domain configuration, and core upgrades.`,
+      defaultNotes: `Major v${majorVersion} release featuring refreshed identity, updated domain configuration, and core SDK upgrades.`,
     },
   };
 
@@ -128,10 +144,50 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
   const [selectedTier, setSelectedTier] = useState<UpgradeTier>('patch');
   const [showAllTierDetails, setShowAllTierDetails] = useState<boolean>(false);
 
+  // Version & Identity state
   const [versionName, setVersionName] = useState<string>(patchVersion);
   const [versionCode, setVersionCode] = useState<number>(currentVersionCode + 1);
   const [appName, setAppName] = useState<string>(project.appName);
   const [websiteUrl, setWebsiteUrl] = useState<string>(project.websiteUrl);
+  const [iconUrl, setIconUrl] = useState<string>(project.iconUrl || '');
+  const [iconError, setIconError] = useState<string | null>(null);
+
+  // Splash Screen state (Minor & Major)
+  const [splashBgColor, setSplashBgColor] = useState<string>(project.splashScreen?.bgColor || '#0F172A');
+  const [splashMode, setSplashMode] = useState<SplashScreenConfig['mode']>(project.splashScreen?.mode || 'dark');
+  const [splashTitleText, setSplashTitleText] = useState<string>(
+    project.splashScreen?.titleText || project.appName
+  );
+
+  // Cache & Routing state (Patch & Major)
+  const [cacheMode, setCacheMode] = useState<WebViewEngineConfig['cacheMode']>(
+    project.webViewEngine?.cacheMode || 'default'
+  );
+  const [externalLinks, setExternalLinks] = useState<AndroidConfig['externalLinks']>(
+    project.androidConfig?.externalLinks || 'browser'
+  );
+
+  // Feature & Navigation state (Minor & Major)
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(
+    project.permissions?.notifications ?? true
+  );
+  const [swipeNavigation, setSwipeNavigation] = useState<boolean>(
+    project.androidConfig?.swipeNavigation ?? true
+  );
+  const [pullToRefresh, setPullToRefresh] = useState<boolean>(
+    project.androidConfig?.pullToRefresh ?? true
+  );
+  const [fullScreenMode, setFullScreenMode] = useState<AndroidConfig['fullScreenMode']>(
+    project.androidConfig?.fullScreenMode || 'normal'
+  );
+
+  // Core SDK & Format state (Major)
+  const [minSdk, setMinSdk] = useState<number>(project.androidConfig?.minSdk || 24);
+  const [targetSdk, setTargetSdk] = useState<number>(project.androidConfig?.targetSdk || 35);
+  const [packageFormat, setPackageFormat] = useState<AndroidConfig['format']>(
+    project.androidConfig?.format || 'apk'
+  );
+
   const [releaseNotes, setReleaseNotes] = useState<string>(tierInfo.patch.defaultNotes);
   const [saving, setSaving] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -151,6 +207,55 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
     setVersionName(tierInfo[type].version);
     setReleaseNotes(tierInfo[type].defaultNotes);
     setError(null);
+    setIconError(null);
+  };
+
+  const handleIconFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setIconError(null);
+
+    if (!file.type.startsWith('image/')) {
+      setIconError('Please upload a PNG, JPG, or WebP image.');
+      return;
+    }
+    if (file.size > 3 * 1024 * 1024) {
+      setIconError('Icon file size must be under 3MB.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const rawDataUrl = ev.target?.result as string;
+      const img = new Image();
+      img.onload = () => {
+        const targetSize = 512;
+        const canvas = document.createElement('canvas');
+        canvas.width = targetSize;
+        canvas.height = targetSize;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          setIconUrl(rawDataUrl);
+          return;
+        }
+        ctx.clearRect(0, 0, targetSize, targetSize);
+        const scale = Math.min(targetSize / img.width, targetSize / img.height);
+        const drawW = img.width * scale;
+        const drawH = img.height * scale;
+        const dx = (targetSize - drawW) / 2;
+        const dy = (targetSize - drawH) / 2;
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, dx, dy, drawW, drawH);
+        setIconUrl(canvas.toDataURL('image/png'));
+      };
+      img.onerror = () => {
+        setIconError('Could not decode image file. Please try another PNG, JPG, or WebP.');
+      };
+      img.src = rawDataUrl;
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
   };
 
   const normalizeWebsiteUrl = (raw: string): string => {
@@ -171,16 +276,111 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
       );
       return null;
     }
+
+    if (selectedTier === 'major' && targetSdk < minSdk) {
+      setError('Target SDK must be greater than or equal to Min SDK.');
+      return null;
+    }
+
+    const basePayload: Partial<AppProject> = {
+      ...project,
+      status: 'ready',
+      reviewStatus: 'approved',
+    };
+
+    if (selectedTier === 'patch') {
+      // Patch: maintenance fixes, website URL adjustments & cache rules only; keeps identity/branding untouched
+      return {
+        ...basePayload,
+        websiteUrl: normalizeWebsiteUrl(websiteUrl),
+        webViewEngine: {
+          ...project.webViewEngine,
+          cacheMode,
+        },
+        androidConfig: {
+          ...project.androidConfig,
+          packageName: project.androidConfig?.packageName || 'com.web2app.app',
+          versionName: versionName.trim(),
+          versionCode: nextCode,
+        },
+        iosConfig: {
+          ...project.iosConfig,
+          bundleId: project.iosConfig?.bundleId || project.androidConfig?.packageName || 'com.web2app.app',
+          version: versionName.trim(),
+          buildNumber: nextCode,
+        },
+      };
+    }
+
+    if (selectedTier === 'minor') {
+      // Minor: visual refreshes (App Icon, minor App Name tweaks, splash screen, push notifications, native navigation)
+      const cleanAppName = appName.trim() || project.appName;
+      return {
+        ...basePayload,
+        appName: cleanAppName,
+        iconUrl: iconUrl || '',
+        splashScreen: {
+          ...project.splashScreen,
+          bgColor: splashBgColor,
+          mode: splashMode,
+          titleText: splashTitleText.trim() || cleanAppName,
+        },
+        permissions: {
+          ...project.permissions,
+          notifications: notificationsEnabled,
+        },
+        androidConfig: {
+          ...project.androidConfig,
+          packageName: project.androidConfig?.packageName || 'com.web2app.app',
+          versionName: versionName.trim(),
+          versionCode: nextCode,
+          swipeNavigation,
+          pullToRefresh,
+          fullScreenMode,
+        },
+        iosConfig: {
+          ...project.iosConfig,
+          bundleId: project.iosConfig?.bundleId || project.androidConfig?.packageName || 'com.web2app.app',
+          appName: cleanAppName,
+          version: versionName.trim(),
+          buildNumber: nextCode,
+        },
+      };
+    }
+
+    // Major: full rebrand (new App Name & Icon), new domain, core SDK requirements
     const cleanAppName = appName.trim() || project.appName;
     return {
-      ...project,
+      ...basePayload,
       appName: cleanAppName,
       websiteUrl: normalizeWebsiteUrl(websiteUrl),
+      iconUrl: iconUrl || '',
+      splashScreen: {
+        ...project.splashScreen,
+        bgColor: splashBgColor,
+        mode: splashMode,
+        titleText: splashTitleText.trim() || cleanAppName,
+      },
+      permissions: {
+        ...project.permissions,
+        notifications: notificationsEnabled,
+      },
+      webViewEngine: {
+        ...project.webViewEngine,
+        cacheMode,
+      },
       androidConfig: {
         ...project.androidConfig,
         packageName: project.androidConfig?.packageName || 'com.web2app.app',
         versionName: versionName.trim(),
         versionCode: nextCode,
+        minSdk,
+        targetSdk,
+        format: packageFormat,
+        externalLinks,
+        swipeNavigation,
+        pullToRefresh,
+        fullScreenMode,
       },
       iosConfig: {
         ...project.iosConfig,
@@ -188,9 +388,8 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
         appName: cleanAppName,
         version: versionName.trim(),
         buildNumber: nextCode,
+        externalLinks,
       },
-      status: 'ready',
-      reviewStatus: 'approved',
     };
   };
 
@@ -405,6 +604,7 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
                 <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
+                    id="tier-preset-patch"
                     onClick={() => handleApplyPreset('patch')}
                     className={`px-3 py-2.5 rounded-xl text-left border transition-all cursor-pointer ${
                       selectedTier === 'patch'
@@ -423,6 +623,7 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
 
                   <button
                     type="button"
+                    id="tier-preset-minor"
                     onClick={() => handleApplyPreset('minor')}
                     className={`px-3 py-2.5 rounded-xl text-left border transition-all cursor-pointer ${
                       selectedTier === 'minor'
@@ -441,6 +642,7 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
 
                   <button
                     type="button"
+                    id="tier-preset-major"
                     onClick={() => handleApplyPreset('major')}
                     className={`px-3 py-2.5 rounded-xl text-left border transition-all cursor-pointer ${
                       selectedTier === 'major'
@@ -458,7 +660,7 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
                   </button>
                 </div>
 
-                {/* Selected Upgrade Tier Guidance (or full 3-tier comparison) */}
+                {/* Selected Upgrade Tier Guidance */}
                 {showAllTierDetails ? (
                   <div className="mt-2.5 space-y-2">
                     {(['patch', 'minor', 'major'] as UpgradeTier[]).map((tier) => {
@@ -509,7 +711,7 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
                 </div>
               </div>
 
-              {/* Version Inputs */}
+              {/* Version Inputs (Common to all tiers) */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -539,44 +741,466 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
                 </div>
               </div>
 
-              {/* App Name, Website URL & Release Notes */}
-              <div className="space-y-3 pt-1 border-t border-slate-100 dark:border-slate-800">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    App Name
-                  </label>
-                  <div className="relative">
-                    <Smartphone className="absolute left-3 top-2.5 w-3.5 h-3.5 text-slate-400" />
-                    <input
-                      type="text"
-                      value={appName}
-                      onChange={(e) => setAppName(e.target.value)}
-                      placeholder="Your App Name"
-                      className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
+              {/* Dynamic Tier-Specific Upgrade Fields */}
+              <div className="space-y-3.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                    {activeTierData.formTitle}
+                  </span>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                    Website URL (Endpoint for new version)
-                  </label>
-                  <div className="relative">
-                    <Globe className="absolute left-3 top-2.5 w-3.5 h-3.5 text-slate-400" />
-                    <input
-                      type="text"
-                      inputMode="url"
-                      autoCapitalize="none"
-                      autoCorrect="off"
-                      spellCheck={false}
-                      value={websiteUrl}
-                      onChange={(e) => setWebsiteUrl(e.target.value)}
-                      placeholder="www.example.com or https://example.com"
-                      className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    />
-                  </div>
-                </div>
+                {/* PATCH FORM: Website URL adjustment + Cache Rules */}
+                {selectedTier === 'patch' && (
+                  <>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Website URL (Minor Link / Endpoint Adjustment)
+                      </label>
+                      <div className="relative">
+                        <Globe className="absolute left-3 top-2.5 w-3.5 h-3.5 text-slate-400" />
+                        <input
+                          type="text"
+                          inputMode="url"
+                          autoCapitalize="none"
+                          autoCorrect="off"
+                          spellCheck={false}
+                          value={websiteUrl}
+                          onChange={(e) => setWebsiteUrl(e.target.value)}
+                          placeholder="www.example.com or https://example.com"
+                          className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </div>
 
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        WebView Cache Rules
+                      </label>
+                      <select
+                        value={cacheMode}
+                        onChange={(e) => setCacheMode(e.target.value as WebViewEngineConfig['cacheMode'])}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="default">Default (Smart HTTP Cache &amp; Fresh Content)</option>
+                        <option value="cache_first">Cache-First (Faster Loads &amp; Offline Resilience)</option>
+                        <option value="no_cache">No Cache (Always Fetch Latest Live Assets)</option>
+                      </select>
+                      <p className="text-[10px] text-slate-400 mt-1">
+                        App Name, Icon, Splash Screen, and SDK settings remain unchanged in Patch updates.
+                      </p>
+                    </div>
+                  </>
+                )}
+
+                {/* MINOR FORM: App Icon, Minor App Name Tweak, Splash Screen, Push Notifications, Native Navigation */}
+                {selectedTier === 'minor' && (
+                  <>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        App Name (Minor Branding Tweak)
+                      </label>
+                      <div className="relative">
+                        <Smartphone className="absolute left-3 top-2.5 w-3.5 h-3.5 text-slate-400" />
+                        <input
+                          type="text"
+                          value={appName}
+                          onChange={(e) => setAppName(e.target.value)}
+                          placeholder="Your App Name"
+                          className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Updated App Icon Uploader */}
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                          Updated App Icon (Embedded in APK &amp; QR Download)
+                        </label>
+                        {iconUrl !== (project.iconUrl || '') && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIconUrl(project.iconUrl || '');
+                              setIconError(null);
+                            }}
+                            className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 flex items-center gap-1 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Revert</span>
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3">
+                        {iconUrl ? (
+                          <img
+                            src={iconUrl}
+                            alt={appName}
+                            className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-700 object-cover bg-white shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-xl bg-indigo-600 text-white font-bold text-sm flex items-center justify-center shrink-0">
+                            {(appName || 'A').charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-slate-800 cursor-pointer">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>{iconUrl ? 'Change App Icon' : 'Upload App Icon'}</span>
+                            <input
+                              type="file"
+                              accept="image/png, image/jpeg, image/webp"
+                              onChange={handleIconFileChange}
+                              className="hidden"
+                            />
+                          </label>
+                          <p className="text-[10px] text-slate-400">
+                            PNG, JPG, or WebP (auto-converted to 512px PNG)
+                          </p>
+                        </div>
+                      </div>
+                      {iconError && <p className="text-[11px] text-rose-500">{iconError}</p>}
+                    </div>
+
+                    {/* Splash Screen Changes */}
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-2.5">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        <Palette className="w-3.5 h-3.5 text-indigo-500" />
+                        <span>Splash Screen Refresh</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Background Color
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="color"
+                              value={splashBgColor}
+                              onChange={(e) => setSplashBgColor(e.target.value)}
+                              className="w-8 h-8 rounded-lg border border-slate-300 dark:border-slate-600 cursor-pointer p-0.5 bg-white"
+                            />
+                            <input
+                              type="text"
+                              value={splashBgColor}
+                              onChange={(e) => setSplashBgColor(e.target.value)}
+                              className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Theme Mode
+                          </label>
+                          <select
+                            value={splashMode}
+                            onChange={(e) => setSplashMode(e.target.value as SplashScreenConfig['mode'])}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                          >
+                            <option value="dark">Dark</option>
+                            <option value="light">Light</option>
+                            <option value="system">System</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Splash Title
+                          </label>
+                          <input
+                            type="text"
+                            value={splashTitleText}
+                            onChange={(e) => setSplashTitleText(e.target.value)}
+                            placeholder={appName}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Push Notifications & Native Navigation Bars */}
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-2.5">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        <Bell className="w-3.5 h-3.5 text-indigo-500" />
+                        <span>Features &amp; Native Navigation</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={notificationsEnabled}
+                            onChange={(e) => setNotificationsEnabled(e.target.checked)}
+                            className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span>Push Notifications</span>
+                        </label>
+                        <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={swipeNavigation}
+                            onChange={(e) => setSwipeNavigation(e.target.checked)}
+                            className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span>Swipe Back / Forward</span>
+                        </label>
+                        <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={pullToRefresh}
+                            onChange={(e) => setPullToRefresh(e.target.checked)}
+                            className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                          />
+                          <span>Pull-to-Refresh</span>
+                        </label>
+                        <div>
+                          <select
+                            value={fullScreenMode}
+                            onChange={(e) => setFullScreenMode(e.target.value as AndroidConfig['fullScreenMode'])}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                          >
+                            <option value="normal">Standard Native Bars</option>
+                            <option value="edge_to_edge">Edge-to-Edge Navigation Bar</option>
+                            <option value="immersive">Immersive Fullscreen</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {/* MAJOR FORM: Full Rebrand (App Name + Icon + Splash), New Domain, Core SDK & Architecture */}
+                {selectedTier === 'major' && (
+                  <>
+                    {/* Full Rebrand Identity */}
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-3">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        <Layers className="w-3.5 h-3.5 text-indigo-500" />
+                        <span>Full Rebrand (New App Name, Icon &amp; Splash)</span>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                          New App Name
+                        </label>
+                        <div className="relative">
+                          <Smartphone className="absolute left-3 top-2.5 w-3.5 h-3.5 text-slate-400" />
+                          <input
+                            type="text"
+                            value={appName}
+                            onChange={(e) => setAppName(e.target.value)}
+                            placeholder="New Brand App Name"
+                            className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        {iconUrl ? (
+                          <img
+                            src={iconUrl}
+                            alt={appName}
+                            className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-700 object-cover bg-white shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-xl bg-indigo-600 text-white font-bold text-sm flex items-center justify-center shrink-0">
+                            {(appName || 'A').charAt(0).toUpperCase()}
+                          </div>
+                        )}
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-slate-800 cursor-pointer">
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>{iconUrl ? 'Upload New Brand Icon' : 'Upload App Icon'}</span>
+                              <input
+                                type="file"
+                                accept="image/png, image/jpeg, image/webp"
+                                onChange={handleIconFileChange}
+                                className="hidden"
+                              />
+                            </label>
+                            {iconUrl !== (project.iconUrl || '') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setIconUrl(project.iconUrl || '');
+                                  setIconError(null);
+                                }}
+                                className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 flex items-center gap-1 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Revert</span>
+                              </button>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-slate-400">
+                            Updated icon embeds directly in APK &amp; QR scan downloads
+                          </p>
+                        </div>
+                      </div>
+                      {iconError && <p className="text-[11px] text-rose-500">{iconError}</p>}
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Splash Color
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="color"
+                              value={splashBgColor}
+                              onChange={(e) => setSplashBgColor(e.target.value)}
+                              className="w-8 h-8 rounded-lg border border-slate-300 dark:border-slate-600 cursor-pointer p-0.5 bg-white"
+                            />
+                            <input
+                              type="text"
+                              value={splashBgColor}
+                              onChange={(e) => setSplashBgColor(e.target.value)}
+                              className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Splash Theme
+                          </label>
+                          <select
+                            value={splashMode}
+                            onChange={(e) => setSplashMode(e.target.value as SplashScreenConfig['mode'])}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                          >
+                            <option value="dark">Dark</option>
+                            <option value="light">Light</option>
+                            <option value="system">System</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Splash Title
+                          </label>
+                          <input
+                            type="text"
+                            value={splashTitleText}
+                            onChange={(e) => setSplashTitleText(e.target.value)}
+                            placeholder={appName}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* New Domain & Routing */}
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-2.5">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        <Globe className="w-3.5 h-3.5 text-indigo-500" />
+                        <span>New Primary Domain &amp; Routing</span>
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                          Target Domain / Website URL
+                        </label>
+                        <div className="relative">
+                          <Globe className="absolute left-3 top-2.5 w-3.5 h-3.5 text-slate-400" />
+                          <input
+                            type="text"
+                            inputMode="url"
+                            autoCapitalize="none"
+                            autoCorrect="off"
+                            spellCheck={false}
+                            value={websiteUrl}
+                            onChange={(e) => setWebsiteUrl(e.target.value)}
+                            placeholder="www.newdomain.com"
+                            className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                          />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            External Link Handling
+                          </label>
+                          <select
+                            value={externalLinks}
+                            onChange={(e) => setExternalLinks(e.target.value as AndroidConfig['externalLinks'])}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                          >
+                            <option value="browser">System Browser</option>
+                            <option value="in_app">Keep In-App WebView</option>
+                            <option value="ask">Ask User</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Cache Policy
+                          </label>
+                          <select
+                            value={cacheMode}
+                            onChange={(e) => setCacheMode(e.target.value as WebViewEngineConfig['cacheMode'])}
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                          >
+                            <option value="default">Default Smart Cache</option>
+                            <option value="cache_first">Cache-First (Offline)</option>
+                            <option value="no_cache">No Cache (Always Fresh)</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Core SDK & Packaging Requirements */}
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-2.5">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
+                        <Cpu className="w-3.5 h-3.5 text-indigo-500" />
+                        <span>Core SDK &amp; Architecture Requirements</span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Min SDK
+                          </label>
+                          <select
+                            value={minSdk}
+                            onChange={(e) => setMinSdk(Number(e.target.value))}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                          >
+                            <option value={24}>API 24 (Android 7)</option>
+                            <option value={26}>API 26 (Android 8)</option>
+                            <option value={28}>API 28 (Android 9)</option>
+                            <option value={29}>API 29 (Android 10)</option>
+                            <option value={30}>API 30 (Android 11)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Target SDK
+                          </label>
+                          <select
+                            value={targetSdk}
+                            onChange={(e) => setTargetSdk(Number(e.target.value))}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                          >
+                            <option value={34}>API 34 (Android 14)</option>
+                            <option value={35}>API 35 (Android 15)</option>
+                            <option value={36}>API 36 (Android 16)</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                            Output Format
+                          </label>
+                          <select
+                            value={packageFormat}
+                            onChange={(e) => setPackageFormat(e.target.value as AndroidConfig['format'])}
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+                          >
+                            <option value="apk">APK (Direct)</option>
+                            <option value="aab">AAB (Play Store)</option>
+                            <option value="both">Both APK &amp; AAB</option>
+                          </select>
+                        </div>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {/* Release Notes (Common to all tiers) */}
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
                     Release Notes / What's New

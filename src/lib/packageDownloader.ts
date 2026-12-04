@@ -2,6 +2,7 @@ import JSZip from 'jszip';
 import { BuildJob, BuildArtifact, AppProject } from '../types';
 import { createProjectZip } from './projectGenerator';
 import { buildClientSignedAndroidApk, sanitizePackageName } from './clientApkBuilder';
+import { supabase } from './supabase';
 
 const API_BASE = (
   typeof import.meta !== 'undefined' && (import.meta as any)?.env?.VITE_API_BASE_URL
@@ -46,7 +47,7 @@ async function fetchWithTimeout(
   }
 }
 
-function loadImageElement(src: string, timeoutMs = 2500): Promise<HTMLImageElement | null> {
+function loadSingleImage(src: string, timeoutMs = 2500): Promise<HTMLImageElement | null> {
   if (typeof Image === 'undefined') return Promise.resolve(null);
   return new Promise((resolve) => {
     const img = new Image();
@@ -68,6 +69,19 @@ function loadImageElement(src: string, timeoutMs = 2500): Promise<HTMLImageEleme
     };
     img.src = src;
   });
+}
+
+async function loadImageElement(src: string, timeoutMs = 2500): Promise<HTMLImageElement | null> {
+  const direct = await loadSingleImage(src, timeoutMs);
+  if (direct) return direct;
+  if (/^https?:\/\//i.test(src)) {
+    const proxied = await loadSingleImage(
+      apiUrl(`/api/webview-proxy?url=${encodeURIComponent(src)}`),
+      timeoutMs
+    );
+    if (proxied) return proxied;
+  }
+  return null;
 }
 
 export async function resolveProjectIconPngs(
@@ -404,7 +418,8 @@ export function getProjectDownloadUrl(
  */
 export function getShareableAppDownloadUrl(
   project: Partial<AppProject> & { appName: string; websiteUrl: string },
-  format: 'apk' | 'aab' | 'ios' | 'source_zip' = 'apk'
+  format: 'apk' | 'aab' | 'ios' | 'source_zip' = 'apk',
+  shareId?: string
 ): string {
   const origin =
     typeof window !== 'undefined' && window.location?.origin
@@ -438,11 +453,203 @@ export function getShareableAppDownloadUrl(
   if (project.id && project.id !== 'draft') {
     params.set('projectId', project.id);
   }
-  if (project.iconUrl && /^https?:\/\//i.test(project.iconUrl) && project.iconUrl.length < 300) {
+  if (shareId) {
+    params.set('shareId', shareId);
+  }
+  if (project.iconUrl && /^https?:\/\//i.test(project.iconUrl) && project.iconUrl.length < 350) {
     params.set('iconUrl', project.iconUrl);
   }
 
   return `${origin}/?${params.toString()}`;
+}
+
+/**
+ * Registers a public snapshot of the project (including custom uploaded base64 PNG icon)
+ * so scanning the QR code on another phone without logging in still embeds the user's exact app icon.
+ */
+export async function registerShareableProjectSnapshot(
+  project: Partial<AppProject> & { appName: string; websiteUrl: string }
+): Promise<string | undefined> {
+  try {
+    let iconDataUrl = project.iconUrl || '';
+    if (iconDataUrl) {
+      const normalized = await resolveProjectIconPngs(iconDataUrl, 192);
+      if (normalized.squareDataUrl) {
+        iconDataUrl = normalized.squareDataUrl;
+      }
+    }
+
+    const snapshotPayload = {
+      id: project.id || 'draft',
+      appName: project.appName || 'Web2App',
+      websiteUrl: project.websiteUrl || 'https://www.web2app.site',
+      developerName: project.developerName || 'web2app.site',
+      targetPlatform: project.targetPlatform || 'both',
+      iconUrl: iconDataUrl,
+      splashScreen: project.splashScreen || { bgColor: '#4F46E5', durationSeconds: 2, mode: 'dark' },
+      androidConfig: project.androidConfig || {},
+      iosConfig: project.iosConfig || {},
+      permissions: project.permissions || {},
+      webViewEngine: project.webViewEngine || {},
+    };
+
+    try {
+      const res = await fetchWithTimeout(
+        apiUrl('/api/share-package'),
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+          body: JSON.stringify({ project: snapshotPayload }),
+        },
+        4500
+      );
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && !contentType.includes('text/html')) {
+        const data = await res.json();
+        if (data?.shareId) {
+          try {
+            localStorage.setItem(`web2app_qr_share_${data.shareId}`, JSON.stringify(snapshotPayload));
+          } catch {
+            // ignore storage quota
+          }
+          return String(data.shareId);
+        }
+      }
+    } catch {
+      // Static host fallback: store in localStorage under project id
+    }
+
+    if (project.id && project.id !== 'draft') {
+      try {
+        localStorage.setItem(`web2app_qr_share_proj_${project.id}`, JSON.stringify(snapshotPayload));
+      } catch {
+        // ignore storage quota
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+  return undefined;
+}
+
+/**
+ * Resolves full project config (especially custom user-uploaded iconUrl) when opening a QR download link
+ * on any device without logging in.
+ */
+export async function resolveSharedProjectForQrDownload(
+  baseProject: AppProject,
+  shareId?: string | null
+): Promise<AppProject> {
+  const mergeResolved = (resolved: Partial<AppProject> | null | undefined): AppProject => {
+    if (!resolved) return baseProject;
+    return {
+      ...baseProject,
+      ...resolved,
+      id: baseProject.id !== 'qr_download' ? baseProject.id : resolved.id || baseProject.id,
+      appName: baseProject.appName || resolved.appName || 'Web2App',
+      websiteUrl: baseProject.websiteUrl || resolved.websiteUrl || 'https://www.web2app.site',
+      iconUrl: resolved.iconUrl || baseProject.iconUrl || '',
+      splashScreen: {
+        ...(resolved.splashScreen || {}),
+        ...(baseProject.splashScreen || {}),
+      } as AppProject['splashScreen'],
+      androidConfig: {
+        ...(resolved.androidConfig || {}),
+        ...(baseProject.androidConfig || {}),
+      } as AppProject['androidConfig'],
+      iosConfig: {
+        ...(resolved.iosConfig || {}),
+        ...(baseProject.iosConfig || {}),
+      } as AppProject['iosConfig'],
+      permissions: resolved.permissions || baseProject.permissions,
+      webViewEngine: resolved.webViewEngine || baseProject.webViewEngine,
+    };
+  };
+
+  // 1. Try Express share snapshot by shareId (works for both saved projects & unsaved Wizard drafts)
+  if (shareId) {
+    try {
+      const res = await fetchWithTimeout(apiUrl(`/api/share-package/${encodeURIComponent(shareId)}`), {}, 4000);
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && !contentType.includes('text/html')) {
+        const data = await res.json();
+        if (data?.project) {
+          return mergeResolved(data.project);
+        }
+      }
+    } catch {
+      // continue to fallbacks
+    }
+
+    try {
+      const cachedRaw = localStorage.getItem(`web2app_qr_share_${shareId}`);
+      if (cachedRaw) {
+        return mergeResolved(JSON.parse(cachedRaw));
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const hasSavedId = baseProject.id && baseProject.id !== 'draft' && baseProject.id !== 'qr_download';
+
+  // 2. Try Express public manifest by projectId
+  if (hasSavedId) {
+    try {
+      const res = await fetchWithTimeout(
+        apiUrl(`/api/projects/${encodeURIComponent(baseProject.id)}/public-manifest`),
+        {},
+        4000
+      );
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && !contentType.includes('text/html')) {
+        const data = await res.json();
+        if (data?.project) {
+          return mergeResolved(data.project);
+        }
+      }
+    } catch {
+      // continue to Supabase fallback
+    }
+
+    // 3. Try Supabase public project lookup (cross-device on static hosting without backend)
+    try {
+      const sbPromise = Promise.resolve(
+        supabase
+          .from('projects')
+          .select('id, appName, websiteUrl, iconUrl, splashScreen, androidConfig, iosConfig, permissions, webViewEngine')
+          .eq('id', baseProject.id)
+          .maybeSingle()
+      );
+      const sbRes = await Promise.race([
+        sbPromise,
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+      ]);
+      if (sbRes && !sbRes.error && sbRes.data) {
+        return mergeResolved(sbRes.data as Partial<AppProject>);
+      }
+    } catch {
+      // ignore
+    }
+
+    // 4. Same-device localStorage caches
+    try {
+      const snapRaw = localStorage.getItem(`web2app_qr_share_proj_${baseProject.id}`);
+      if (snapRaw) return mergeResolved(JSON.parse(snapRaw));
+      const localRaw = localStorage.getItem('web2app_local_projects');
+      if (localRaw) {
+        const parsed = JSON.parse(localRaw);
+        if (Array.isArray(parsed)) {
+          const match = parsed.find((p: any) => p?.id === baseProject.id);
+          if (match) return mergeResolved(match);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return baseProject;
 }
 
 function sanitizePackageNameFromUrl(url: string): string {

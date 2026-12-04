@@ -2223,6 +2223,7 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                 iconUrl={project.iconUrl}
                 packageName={project.androidConfig?.packageName}
                 version={project.androidConfig?.versionName}
+                versionCode={project.androidConfig?.versionCode}
                 projectId={project.id}
                 defaultShowQr={true}
                 onClose={() => setShowInlinePreview(false)}

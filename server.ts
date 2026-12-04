@@ -488,9 +488,10 @@ const activeSessions: Map<string, string> = new Map([
   ['token_mod_user', 'usr_mod'],
 ]);
 
-// Single-use, time-limited security codes
+// Single-use, time-limited security codes & QR package share snapshots
 const emailVerificationCodes: Map<string, { code: string; expiresAt: number }> = new Map();
 const passwordResetCodes: Map<string, { code: string; expiresAt: number }> = new Map();
+const shareSnapshots: Map<string, any> = new Map();
 
 export function saveDb() {
   try {
@@ -499,7 +500,12 @@ export function saveDb() {
       fs.mkdirSync(dataDir, { recursive: true });
     }
     const sessionEntries = Array.from(activeSessions.entries());
-    fs.writeFileSync(DB_FILE, JSON.stringify({ db, sessions: sessionEntries }, null, 2), 'utf-8');
+    const snapshotEntries = Array.from(shareSnapshots.entries()).slice(-200);
+    fs.writeFileSync(
+      DB_FILE,
+      JSON.stringify({ db, sessions: sessionEntries, shareSnapshots: snapshotEntries }, null, 2),
+      'utf-8'
+    );
 
     // Asynchronously mirror data to Supabase (non-blocking)
     if (db.projects && db.projects.length > 0) {
@@ -557,6 +563,11 @@ export function loadDb() {
       if (Array.isArray(parsed?.sessions)) {
         parsed.sessions.forEach(([token, userId]: [string, string]) => {
           activeSessions.set(token, userId);
+        });
+      }
+      if (Array.isArray(parsed?.shareSnapshots)) {
+        parsed.shareSnapshots.slice(-200).forEach(([sid, snap]: [string, any]) => {
+          if (sid && snap) shareSnapshots.set(String(sid), snap);
         });
       }
     }
@@ -2747,11 +2758,105 @@ app.post('/api/apk/inspect', (req: Request, res: Response) => {
   }
 });
 
+function sanitizeShareIconUrl(raw?: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 3 * 1024 * 1024) return '';
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^https?:\/\//i.test(trimmed) && isSafeExternalUrl(trimmed)) {
+    return trimmed;
+  }
+  return '';
+}
+
+function sanitizePublicProjectPackage(project: any) {
+  return {
+    id: String(project?.id || 'draft'),
+    appName: String(project?.appName || 'Web2App').slice(0, 80),
+    websiteUrl: String(project?.websiteUrl || 'https://www.web2app.site').slice(0, 500),
+    developerName: String(project?.developerName || 'web2app.site').slice(0, 80),
+    targetPlatform: project?.targetPlatform || 'both',
+    iconUrl: sanitizeShareIconUrl(project?.iconUrl),
+    iconRoundUrl: sanitizeShareIconUrl(project?.iconRoundUrl),
+    splashScreen: project?.splashScreen || { bgColor: '#4F46E5', durationSeconds: 2, mode: 'dark' },
+    androidConfig: project?.androidConfig || {},
+    iosConfig: project?.iosConfig || {},
+    permissions: project?.permissions || {},
+    webViewEngine: project?.webViewEngine || {},
+  };
+}
+
+// POST /api/share-package - Register an unauthenticated QR download snapshot (preserves uploaded iconUrl across devices)
+app.post('/api/share-package', (req: Request, res: Response) => {
+  try {
+    const rawProject = req.body?.project;
+    if (!rawProject || typeof rawProject !== 'object') {
+      return res.status(400).json({ error: 'Project payload is required.' });
+    }
+    const sanitized = sanitizePublicProjectPackage(rawProject);
+    const hash = crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify({
+          id: sanitized.id,
+          appName: sanitized.appName,
+          websiteUrl: sanitized.websiteUrl,
+          iconUrl: sanitized.iconUrl,
+          splashScreen: sanitized.splashScreen,
+          androidConfig: sanitized.androidConfig,
+          iosConfig: sanitized.iosConfig,
+          permissions: sanitized.permissions,
+          webViewEngine: sanitized.webViewEngine,
+        })
+      )
+      .digest('hex')
+      .slice(0, 14);
+    const shareId = `sh_${hash}`;
+
+    if (!shareSnapshots.has(shareId)) {
+      shareSnapshots.set(shareId, { ...sanitized, shareId, createdAt: new Date().toISOString() });
+      while (shareSnapshots.size > 200) {
+        const oldestKey = shareSnapshots.keys().next().value;
+        if (!oldestKey) break;
+        shareSnapshots.delete(oldestKey);
+      }
+      saveDb();
+    }
+
+    return res.json({ shareId });
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || 'Failed to register shareable package snapshot.' });
+  }
+});
+
+// GET /api/share-package/:shareId - Retrieve public QR download snapshot (no login required)
+app.get('/api/share-package/:shareId', (req: Request, res: Response) => {
+  const shareId = String(req.params.shareId || '').trim();
+  const snap = shareSnapshots.get(shareId);
+  if (!snap) {
+    return res.status(404).json({ error: 'Share package not found' });
+  }
+  return res.json({ project: sanitizePublicProjectPackage(snap) });
+});
+
+// GET /api/projects/:id/public-manifest - Public packaging config for QR code phone downloads (no PII)
+app.get('/api/projects/:id/public-manifest', (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  const project = db.projects.find((p) => p.id === id);
+  if (!project) {
+    return res.status(404).json({ error: 'Project not found' });
+  }
+  return res.json({ project: sanitizePublicProjectPackage(project) });
+});
+
 // GET /api/projects/:id/download/:format
 app.get('/api/projects/:id/download/:format', async (req: Request, res: Response) => {
   try {
     const { id, format } = req.params;
-    let project = db.projects.find((p) => p.id === id);
+    const shareId = typeof req.query.shareId === 'string' ? req.query.shareId.trim() : '';
+    let project = db.projects.find((p) => p.id === id) || (shareId ? shareSnapshots.get(shareId) : undefined);
 
     if (!project) {
       const appName = req.query.appName ? String(req.query.appName) : 'My App';

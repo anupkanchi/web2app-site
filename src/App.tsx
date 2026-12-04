@@ -12,7 +12,7 @@ import { AuthModal } from './components/AuthModal';
 import { MobileDevicePreview } from './components/MobileDevicePreview';
 import { api } from './lib/api';
 import { supabase } from './lib/supabase';
-import { downloadProjectPackage } from './lib/packageDownloader';
+import { downloadProjectPackage, resolveSharedProjectForQrDownload } from './lib/packageDownloader';
 import { AppProject, BuildJob, Platform, BuildFormat, UserProfile } from './types';
 import { Smartphone, X, ShieldAlert, Heart, Download, CheckCircle2 } from 'lucide-react';
 
@@ -64,6 +64,7 @@ export default function App() {
       rawOrientation === 'landscape' ? 'landscape' : rawOrientation === 'both' || rawOrientation === 'auto' ? 'both' : 'portrait';
     const splashBg = params.get('splashBg') || '#4F46E5';
     const projectId = params.get('projectId') || 'qr_download';
+    const shareId = params.get('shareId');
     const rawIconUrl = params.get('iconUrl') || '';
     const safeIconUrl = /^https?:\/\//i.test(rawIconUrl) ? rawIconUrl : '';
 
@@ -126,19 +127,32 @@ export default function App() {
       lastModified: new Date().toISOString(),
     };
 
+    let cancelled = false;
     setQrDownloadTask({ project: qrProject, format, status: 'downloading' });
-    downloadProjectPackage(qrProject, format)
-      .then(() => {
-        setQrDownloadTask({ project: qrProject, format, status: 'ready' });
-      })
-      .catch((err: any) => {
-        setQrDownloadTask({
-          project: qrProject,
-          format,
-          status: 'error',
-          error: err?.message || 'Tap the button below to download.',
-        });
-      });
+    (async () => {
+      try {
+        const resolvedProject = await resolveSharedProjectForQrDownload(qrProject, shareId);
+        if (cancelled) return;
+        setQrDownloadTask({ project: resolvedProject, format, status: 'downloading' });
+        await downloadProjectPackage(resolvedProject, format);
+        if (!cancelled) {
+          setQrDownloadTask({ project: resolvedProject, format, status: 'ready' });
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setQrDownloadTask((prev) => ({
+            project: prev?.project || qrProject,
+            format,
+            status: 'error',
+            error: err?.message || 'Tap the button below to download.',
+          }));
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Check route for /admin, #admin, /privacy, or #privacy
@@ -513,13 +527,21 @@ export default function App() {
         >
           <div className="max-w-3xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-3 text-center sm:text-left">
-              <div className="w-11 h-11 rounded-2xl bg-emerald-600/30 border border-emerald-500/40 flex items-center justify-center shrink-0">
-                {qrDownloadTask.status === 'ready' ? (
-                  <CheckCircle2 className="w-6 h-6 text-emerald-400" />
-                ) : (
-                  <Download className="w-6 h-6 text-emerald-300 animate-bounce" />
-                )}
-              </div>
+              {qrDownloadTask.project.iconUrl ? (
+                <img
+                  src={qrDownloadTask.project.iconUrl}
+                  alt={qrDownloadTask.project.appName}
+                  className="w-11 h-11 rounded-2xl border border-emerald-500/40 object-cover bg-white shrink-0"
+                />
+              ) : (
+                <div className="w-11 h-11 rounded-2xl bg-emerald-600/30 border border-emerald-500/40 flex items-center justify-center shrink-0">
+                  {qrDownloadTask.status === 'ready' ? (
+                    <CheckCircle2 className="w-6 h-6 text-emerald-400" />
+                  ) : (
+                    <Download className="w-6 h-6 text-emerald-300 animate-bounce" />
+                  )}
+                </div>
+              )}
               <div>
                 <div className="text-sm font-bold">
                   {qrDownloadTask.project.appName} (.{qrDownloadTask.format.toUpperCase()})
@@ -745,6 +767,7 @@ export default function App() {
                 iconUrl={previewingProject.iconUrl}
                 packageName={previewingProject.androidConfig?.packageName}
                 version={previewingProject.androidConfig?.versionName}
+                versionCode={previewingProject.androidConfig?.versionCode}
                 projectId={previewingProject.id}
                 defaultShowQr={true}
                 onClose={() => setPreviewingProject(null)}

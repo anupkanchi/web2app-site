@@ -20,6 +20,7 @@ import {
   downloadProjectPackage,
   getProjectDownloadUrl,
   getShareableAppDownloadUrl,
+  registerShareableProjectSnapshot,
 } from '../lib/packageDownloader';
 
 interface DownloadModalProps {
@@ -39,8 +40,31 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [showQrInstall, setShowQrInstall] = useState(true);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [qrShareId, setQrShareId] = useState<string | undefined>(undefined);
 
-  const shareableApkUrl = getShareableAppDownloadUrl(project, 'apk');
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    registerShareableProjectSnapshot(project)
+      .then((sid) => {
+        if (!cancelled) setQrShareId(sid);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    isOpen,
+    project.id,
+    project.appName,
+    project.websiteUrl,
+    project.iconUrl,
+    project.androidConfig?.versionName,
+    project.androidConfig?.versionCode,
+    project.splashScreen?.bgColor,
+  ]);
+
+  const shareableApkUrl = getShareableAppDownloadUrl(project, 'apk', qrShareId);
 
   useEffect(() => {
     if (!isOpen) return;
