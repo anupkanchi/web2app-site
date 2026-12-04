@@ -568,6 +568,10 @@ struct WebViewContainer: UIViewRepresentable {
     <string>${bundleId}</string>
     <key>CFBundleName</key>
     <string>${appName}</string>
+    <key>CFBundleDisplayName</key>
+    <string>${appName}</string>
+    <key>CFBundleIconName</key>
+    <string>AppIcon</string>
     <key>CFBundleShortVersionString</key>
     <string>${iosConfig.version || '1.0.0'}</string>
     <key>CFBundleVersion</key>
@@ -634,9 +638,53 @@ function decodeDataUrlPngBytes(dataUrl?: string): Uint8Array | null {
   }
 }
 
+async function resolveIconPngBytesFallback(src?: string, size = 512): Promise<Uint8Array | null> {
+  const direct = decodeDataUrlPngBytes(src);
+  if (direct) return direct;
+  if (!src || typeof src !== 'string' || !src.trim() || typeof document === 'undefined' || typeof Image === 'undefined') {
+    return null;
+  }
+  const trimmed = src.trim();
+  const load = (url: string): Promise<HTMLImageElement | null> =>
+    new Promise((resolve) => {
+      const img = new Image();
+      if (!url.startsWith('data:')) img.crossOrigin = 'anonymous';
+      const timer = window.setTimeout(() => resolve(null), 2500);
+      img.onload = () => {
+        window.clearTimeout(timer);
+        resolve(img);
+      };
+      img.onerror = () => {
+        window.clearTimeout(timer);
+        resolve(null);
+      };
+      img.src = url;
+    });
+
+  let img = await load(trimmed);
+  if (!img && /^https?:\/\//i.test(trimmed)) {
+    img = await load(`/api/webview-proxy?url=${encodeURIComponent(trimmed)}`);
+  }
+  if (!img || img.width <= 0 || img.height <= 0) return null;
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const scale = Math.max(size / img.width, size / img.height);
+    const drawW = img.width * scale;
+    const drawH = img.height * scale;
+    ctx.drawImage(img, (size - drawW) / 2, (size - drawH) / 2, drawW, drawH);
+    return decodeDataUrlPngBytes(canvas.toDataURL('image/png'));
+  } catch {
+    return null;
+  }
+}
+
 export async function createProjectZip(project: AppProject, target: 'android' | 'ios' | 'both'): Promise<Blob> {
   const zip = new JSZip();
-  const iconBytes = decodeDataUrlPngBytes(project.iconUrl);
+  const iconBytes = await resolveIconPngBytesFallback(project.iconUrl, 512);
   const roundIconBytes = decodeDataUrlPngBytes((project as any).iconRoundUrl) || iconBytes;
 
   if (target === 'android' || target === 'both') {
@@ -661,6 +709,10 @@ export async function createProjectZip(project: AppProject, target: 'android' | 
       iosFolder?.file(filePath, content);
     }
     if (iconBytes && iosFolder) {
+      iosFolder.file(
+        'Web2App/Assets.xcassets/Contents.json',
+        JSON.stringify({ info: { author: 'xcode', version: 1 } }, null, 2)
+      );
       iosFolder.file('Web2App/Assets.xcassets/AppIcon.appiconset/AppIcon.png', iconBytes);
       iosFolder.file(
         'Web2App/Assets.xcassets/AppIcon.appiconset/Contents.json',

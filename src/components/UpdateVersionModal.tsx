@@ -24,6 +24,7 @@ import {
   Layers,
   Cpu,
   Palette,
+  Crop,
 } from 'lucide-react';
 import {
   AndroidConfig,
@@ -34,6 +35,7 @@ import {
 } from '../types';
 import { api } from '../lib/api';
 import { downloadProjectPackage } from '../lib/packageDownloader';
+import { IconCropModal } from './IconCropModal';
 
 interface UpdateVersionModalProps {
   isOpen: boolean;
@@ -150,6 +152,8 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
   const [appName, setAppName] = useState<string>(project.appName);
   const [websiteUrl, setWebsiteUrl] = useState<string>(project.websiteUrl);
   const [iconUrl, setIconUrl] = useState<string>(project.iconUrl || '');
+  const [rawUploadedIconSrc, setRawUploadedIconSrc] = useState<string>(project.iconUrl || '');
+  const [cropModalSrc, setCropModalSrc] = useState<string | null>(null);
   const [iconError, setIconError] = useState<string | null>(null);
 
   // Splash Screen state (Minor & Major)
@@ -229,25 +233,8 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
       const rawDataUrl = ev.target?.result as string;
       const img = new Image();
       img.onload = () => {
-        const targetSize = 512;
-        const canvas = document.createElement('canvas');
-        canvas.width = targetSize;
-        canvas.height = targetSize;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          setIconUrl(rawDataUrl);
-          return;
-        }
-        ctx.clearRect(0, 0, targetSize, targetSize);
-        const scale = Math.min(targetSize / img.width, targetSize / img.height);
-        const drawW = img.width * scale;
-        const drawH = img.height * scale;
-        const dx = (targetSize - drawW) / 2;
-        const dy = (targetSize - drawH) / 2;
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, dx, dy, drawW, drawH);
-        setIconUrl(canvas.toDataURL('image/png'));
+        setRawUploadedIconSrc(rawDataUrl);
+        setCropModalSrc(rawDataUrl);
       };
       img.onerror = () => {
         setIconError('Could not decode image file. Please try another PNG, JPG, or WebP.');
@@ -844,18 +831,30 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
                           </div>
                         )}
                         <div className="flex-1 min-w-0 space-y-1">
-                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-slate-800 cursor-pointer">
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>{iconUrl ? 'Change App Icon' : 'Upload App Icon'}</span>
-                            <input
-                              type="file"
-                              accept="image/png, image/jpeg, image/webp"
-                              onChange={handleIconFileChange}
-                              className="hidden"
-                            />
-                          </label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-slate-800 cursor-pointer">
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>{iconUrl ? 'Change App Icon' : 'Upload App Icon'}</span>
+                              <input
+                                type="file"
+                                accept="image/png, image/jpeg, image/webp"
+                                onChange={handleIconFileChange}
+                                className="hidden"
+                              />
+                            </label>
+                            {iconUrl && (
+                              <button
+                                type="button"
+                                onClick={() => setCropModalSrc(rawUploadedIconSrc || iconUrl)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 cursor-pointer"
+                              >
+                                <Crop className="w-3.5 h-3.5" />
+                                <span>Edit / Crop</span>
+                              </button>
+                            )}
+                          </div>
                           <p className="text-[10px] text-slate-400">
-                            PNG, JPG, or WebP (auto-converted to 512px PNG)
+                            Crop, zoom &amp; rotate into 512px PNG for .APK, .AAB &amp; iOS QR downloads
                           </p>
                         </div>
                       </div>
@@ -1006,7 +1005,7 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
                           </div>
                         )}
                         <div className="flex-1 min-w-0 space-y-1">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-600 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-slate-800 cursor-pointer">
                               <Upload className="w-3.5 h-3.5" />
                               <span>{iconUrl ? 'Upload New Brand Icon' : 'Upload App Icon'}</span>
@@ -1017,11 +1016,22 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
                                 className="hidden"
                               />
                             </label>
+                            {iconUrl && (
+                              <button
+                                type="button"
+                                onClick={() => setCropModalSrc(rawUploadedIconSrc || iconUrl)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 cursor-pointer"
+                              >
+                                <Crop className="w-3.5 h-3.5" />
+                                <span>Edit / Crop</span>
+                              </button>
+                            )}
                             {iconUrl !== (project.iconUrl || '') && (
                               <button
                                 type="button"
                                 onClick={() => {
                                   setIconUrl(project.iconUrl || '');
+                                  setRawUploadedIconSrc(project.iconUrl || '');
                                   setIconError(null);
                                 }}
                                 className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 flex items-center gap-1 cursor-pointer"
@@ -1032,7 +1042,7 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
                             )}
                           </div>
                           <p className="text-[10px] text-slate-400">
-                            Updated icon embeds directly in APK &amp; QR scan downloads
+                            Updated icon embeds directly in .APK, .AAB, iOS &amp; QR scan downloads
                           </p>
                         </div>
                       </div>
@@ -1385,6 +1395,18 @@ export const UpdateVersionModal: React.FC<UpdateVersionModalProps> = ({
           )}
         </div>
       </div>
+
+      {/* Interactive Icon Crop / Zoom / Rotate Modal */}
+      <IconCropModal
+        isOpen={Boolean(cropModalSrc)}
+        imageSrc={cropModalSrc || ''}
+        splashBgColor={splashBgColor}
+        onCancel={() => setCropModalSrc(null)}
+        onApply={(croppedPngDataUrl) => {
+          setIconUrl(croppedPngDataUrl);
+          setCropModalSrc(null);
+        }}
+      />
     </div>
   );
 };

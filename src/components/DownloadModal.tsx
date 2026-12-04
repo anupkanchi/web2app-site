@@ -14,6 +14,8 @@ import {
   ChevronDown,
   ChevronUp,
   QrCode,
+  Copy,
+  Check,
 } from 'lucide-react';
 import { AppProject } from '../types';
 import {
@@ -39,8 +41,12 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [showQrInstall, setShowQrInstall] = useState(true);
+  const [qrFormat, setQrFormat] = useState<'apk' | 'aab' | 'ios'>(
+    project.targetPlatform === 'ios' ? 'ios' : 'apk'
+  );
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [qrShareId, setQrShareId] = useState<string | undefined>(undefined);
+  const [qrCopied, setQrCopied] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -64,12 +70,13 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
     project.splashScreen?.bgColor,
   ]);
 
-  const shareableApkUrl = getShareableAppDownloadUrl(project, 'apk', qrShareId);
+  const shareableQrUrl = getShareableAppDownloadUrl(project, qrFormat, qrShareId);
+  const qrFormatLabel = qrFormat === 'apk' ? '.APK' : qrFormat === 'aab' ? '.AAB' : 'iPhone / iOS';
 
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
-    QRCode.toDataURL(shareableApkUrl, {
+    QRCode.toDataURL(shareableQrUrl, {
       width: 200,
       margin: 2,
       errorCorrectionLevel: 'M',
@@ -84,7 +91,7 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, shareableApkUrl]);
+  }, [isOpen, shareableQrUrl]);
 
   if (!isOpen) return null;
 
@@ -191,7 +198,7 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
             </div>
           )}
 
-          {/* Scan QR to Download App (.APK) on Phone Without Login */}
+          {/* Scan QR to Download App (.APK / .AAB / iPhone iOS) Without Login */}
           <div className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60">
             <button
               type="button"
@@ -201,7 +208,7 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
               <div className="flex items-center gap-2">
                 <QrCode className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
                 <span className="text-xs font-bold text-slate-900 dark:text-white">
-                  Scan QR to Install .APK on Phone (No Login Required)
+                  Scan QR to Download ({qrFormatLabel}) — No Login Required
                 </span>
               </div>
               {showQrInstall ? (
@@ -211,23 +218,68 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
               )}
             </button>
             {showQrInstall && (
-              <div className="mt-3 flex flex-col sm:flex-row items-center gap-3">
-                <div className="p-1.5 bg-white rounded-lg border border-slate-200 shrink-0">
-                  {qrDataUrl ? (
-                    <img src={qrDataUrl} alt="Scan to download APK" className="w-24 h-24 block" />
-                  ) : (
-                    <div className="w-24 h-24 flex items-center justify-center text-[10px] text-slate-400">
-                      Loading...
-                    </div>
-                  )}
+              <div className="mt-3 space-y-2.5">
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-800/60 text-[11px]">
+                  {(
+                    [
+                      { id: 'apk', label: 'Android .APK' },
+                      { id: 'aab', label: 'Android .AAB' },
+                      { id: 'ios', label: 'iPhone / iOS' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      id={`download-modal-qr-${opt.id}-btn`}
+                      onClick={() => setQrFormat(opt.id)}
+                      className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                        qrFormat === opt.id
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
-                <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1 text-center sm:text-left min-w-0 flex-1">
-                  <p className="leading-relaxed">
-                    Scan this code on your Android device to immediately download and install{' '}
-                    <strong>{project.appName}</strong> without signing in.
-                  </p>
-                  <div className="px-2 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[10px] truncate text-slate-500">
-                    {shareableApkUrl}
+
+                <div className="flex flex-col sm:flex-row items-center gap-3">
+                  <div className="p-1.5 bg-white rounded-lg border border-slate-200 shrink-0">
+                    {qrDataUrl ? (
+                      <img src={qrDataUrl} alt={`Scan to download ${qrFormatLabel}`} className="w-24 h-24 block" />
+                    ) : (
+                      <div className="w-24 h-24 flex items-center justify-center text-[10px] text-slate-400">
+                        Loading...
+                      </div>
+                    )}
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1.5 text-center sm:text-left min-w-0 flex-1">
+                    <p className="leading-relaxed">
+                      {qrFormat === 'ios'
+                        ? <>Scan on your iPhone to download the iOS Xcode bundle for <strong>{project.appName}</strong> with your custom AppIcon—no login required.</>
+                        : <>Scan on your phone to download the <strong>{qrFormatLabel}</strong> package for <strong>{project.appName}</strong> with your updated icon—no login required.</>}
+                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <div className="px-2 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[10px] truncate text-slate-500 flex-1">
+                        {shareableQrUrl}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(shareableQrUrl);
+                            setQrCopied(true);
+                            setTimeout(() => setQrCopied(false), 1800);
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        className="px-2 py-1 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-indigo-600 text-[10px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        {qrCopied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
+                        <span>{qrCopied ? 'Copied' : 'Copy'}</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>

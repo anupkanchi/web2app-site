@@ -544,7 +544,13 @@ export default function App() {
               )}
               <div>
                 <div className="text-sm font-bold">
-                  {qrDownloadTask.project.appName} (.{qrDownloadTask.format.toUpperCase()})
+                  {qrDownloadTask.project.appName} (
+                  {qrDownloadTask.format === 'ios'
+                    ? 'iPhone / iOS Xcode .ZIP'
+                    : qrDownloadTask.format === 'source_zip'
+                    ? 'Native Source .ZIP'
+                    : `.${qrDownloadTask.format.toUpperCase()}`}
+                  )
                 </div>
                 <p className="text-xs text-emerald-200/90 mt-0.5">
                   {qrDownloadTask.status === 'downloading'

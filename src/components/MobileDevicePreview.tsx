@@ -80,6 +80,9 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
   const [iframeKey, setIframeKey] = useState(1);
   const [showQrPanel, setShowQrPanel] = useState(defaultShowQr);
   const [qrMode, setQrMode] = useState<'app_download' | 'website_url'>('app_download');
+  const [qrDownloadFormat, setQrDownloadFormat] = useState<'apk' | 'aab' | 'ios'>(
+    targetPlatform === 'ios' ? 'ios' : 'apk'
+  );
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [qrCopied, setQrCopied] = useState(false);
   const [downloadingApk, setDownloadingApk] = useState(false);
@@ -190,16 +193,23 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
     };
   }, [showQrPanel, qrMode, iconUrl, appName, formattedUrl, packageName, version, versionCode, projectId, splashBg]);
 
-  const appDownloadQrUrl = getShareableAppDownloadUrl(previewProject, 'apk', qrShareId);
+  const appDownloadQrUrl = getShareableAppDownloadUrl(previewProject, qrDownloadFormat, qrShareId);
   const activeQrTarget = qrMode === 'app_download' ? appDownloadQrUrl : formattedUrl;
+
+  const qrFormatLabel =
+    qrDownloadFormat === 'apk'
+      ? '.APK'
+      : qrDownloadFormat === 'aab'
+      ? '.AAB'
+      : 'iPhone / iOS';
 
   const handleDirectApkDownload = async () => {
     setDownloadingApk(true);
     setDownloadError(null);
     try {
-      await downloadProjectPackage(previewProject, 'apk');
+      await downloadProjectPackage(previewProject, qrDownloadFormat);
     } catch (err: any) {
-      setDownloadError(err?.message || 'APK download failed. Please try again.');
+      setDownloadError(err?.message || `${qrFormatLabel} download failed. Please try again.`);
     } finally {
       setDownloadingApk(false);
     }
@@ -449,42 +459,72 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
                 <QrCode className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
                 <h4 className="text-xs font-bold text-slate-900 dark:text-white">
                   {qrMode === 'app_download'
-                    ? 'Scan to Download App (.APK) — No Login'
+                    ? `Scan to Download App (${qrFormatLabel}) — No Login`
                     : 'Scan to Open Target Website'}
                 </h4>
               </div>
             </div>
 
-            <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]">
-              <button
-                type="button"
-                id="qr-mode-download-btn"
-                onClick={() => setQrMode('app_download')}
-                className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
-                  qrMode === 'app_download'
-                    ? 'bg-emerald-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
-                }`}
-              >
-                Download App (.APK)
-              </button>
-              <button
-                type="button"
-                id="qr-mode-website-btn"
-                onClick={() => setQrMode('website_url')}
-                className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
-                  qrMode === 'website_url'
-                    ? 'bg-indigo-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
-                }`}
-              >
-                Open Website URL
-              </button>
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+              <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]">
+                <button
+                  type="button"
+                  id="qr-mode-download-btn"
+                  onClick={() => setQrMode('app_download')}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                    qrMode === 'app_download'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                  }`}
+                >
+                  Download App
+                </button>
+                <button
+                  type="button"
+                  id="qr-mode-website-btn"
+                  onClick={() => setQrMode('website_url')}
+                  className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                    qrMode === 'website_url'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                  }`}
+                >
+                  Open Website URL
+                </button>
+              </div>
+
+              {qrMode === 'app_download' && (
+                <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]">
+                  {(
+                    [
+                      { id: 'apk', label: 'Android .APK' },
+                      { id: 'aab', label: 'Android .AAB' },
+                      { id: 'ios', label: 'iPhone / iOS' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      id={`preview-qr-format-${opt.id}-btn`}
+                      onClick={() => setQrDownloadFormat(opt.id)}
+                      className={`px-2 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                        qrDownloadFormat === opt.id
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
               {qrMode === 'app_download'
-                ? 'Scan with your Android phone camera to download and install the .APK directly—no login required.'
+                ? qrDownloadFormat === 'ios'
+                  ? 'Scan with your iPhone camera to download the iOS Xcode project bundle with your custom AppIcon—no login required.'
+                  : `Scan with your phone camera to download the ${qrFormatLabel} package with your updated icon directly—no login required.`
                 : 'Point your iPhone or Android camera at this QR code to open the website URL on your physical device.'}
             </p>
             <div className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-mono text-slate-700 dark:text-slate-300 truncate">
@@ -499,7 +539,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
                 className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>{downloadingApk ? 'Building...' : 'Download .APK'}</span>
+                <span>{downloadingApk ? 'Building...' : `Download ${qrDownloadFormat === 'ios' ? 'iOS .ZIP' : qrFormatLabel}`}</span>
               </button>
               <button
                 type="button"

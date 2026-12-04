@@ -27,6 +27,7 @@ import {
   Eye,
   Play,
   X,
+  Crop,
 } from 'lucide-react';
 import {
   AppProject,
@@ -41,6 +42,7 @@ import { downloadProjectPackage, getProjectDownloadUrl } from '../lib/packageDow
 import { DownloadModal } from './DownloadModal';
 import { UpdateVersionModal } from './UpdateVersionModal';
 import { MobileDevicePreview } from './MobileDevicePreview';
+import { IconCropModal } from './IconCropModal';
 import {
   cleanUrlDisplay,
   normalizeUrl,
@@ -80,6 +82,8 @@ export const AppWizard: React.FC<AppWizardProps> = ({
   const [urlError, setUrlError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [iconPreview, setIconPreview] = useState<string>(initialProject?.iconUrl || '');
+  const [rawUploadedIconSrc, setRawUploadedIconSrc] = useState<string>(initialProject?.iconUrl || '');
+  const [cropModalSrc, setCropModalSrc] = useState<string | null>(null);
   const [iconDimensionWarning, setIconDimensionWarning] = useState<string | null>(null);
   const [activePlatformTab, setActivePlatformTab] = useState<'android' | 'ios'>('android');
   const [newAllowedDomain, setNewAllowedDomain] = useState('');
@@ -382,7 +386,7 @@ export const AppWizard: React.FC<AppWizardProps> = ({
     setProject((prev) => ({ ...prev, developerName: 'web2app.site' }));
   };
 
-  // Icon Upload & Dimension Verification (always converts PNG/JPG/WebP -> crisp 512x512 PNG data URL)
+  // Icon Upload & Dimension Verification (opens interactive Crop/Zoom/Rotate editor -> crisp 512x512 PNG)
   const handleIconUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -409,29 +413,8 @@ export const AppWizard: React.FC<AppWizardProps> = ({
         } else {
           setIconDimensionWarning(null);
         }
-
-        // Convert to a clean 512x512 RGBA PNG so Android mipmap/ic_launcher.png always receives valid PNG bytes
-        const targetSize = 512;
-        const canvas = document.createElement('canvas');
-        canvas.width = targetSize;
-        canvas.height = targetSize;
-        const ctx = canvas.getContext('2d');
-        let pngDataUrl = rawDataUrl;
-        if (ctx) {
-          ctx.clearRect(0, 0, targetSize, targetSize);
-          const scale = Math.min(targetSize / img.width, targetSize / img.height);
-          const drawW = img.width * scale;
-          const drawH = img.height * scale;
-          const dx = (targetSize - drawW) / 2;
-          const dy = (targetSize - drawH) / 2;
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.drawImage(img, dx, dy, drawW, drawH);
-          pngDataUrl = canvas.toDataURL('image/png');
-        }
-
-        setIconPreview(pngDataUrl);
-        setProject((prev) => ({ ...prev, iconUrl: pngDataUrl }));
+        setRawUploadedIconSrc(rawDataUrl);
+        setCropModalSrc(rawDataUrl);
       };
       img.onerror = () => {
         setIconDimensionWarning('Could not decode image file. Please try another PNG, JPG, or WebP.');
@@ -444,6 +427,7 @@ export const AppWizard: React.FC<AppWizardProps> = ({
 
   const handleClearIcon = () => {
     setIconPreview('');
+    setRawUploadedIconSrc('');
     setIconDimensionWarning(null);
     setProject((prev) => ({ ...prev, iconUrl: '' }));
   };
@@ -966,13 +950,24 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                       </label>
                       <p className="text-[11px] text-slate-400 mt-1">PNG, JPG, or WebP up to 3MB</p>
                       {iconPreview && (
-                        <button
-                          type="button"
-                          onClick={handleClearIcon}
-                          className="mt-2 text-[11px] text-rose-500 hover:text-rose-600 font-medium underline cursor-pointer"
-                        >
-                          Remove custom icon
-                        </button>
+                        <div className="mt-2.5 flex items-center justify-center gap-3">
+                          <button
+                            type="button"
+                            id="wizard-edit-crop-icon-btn"
+                            onClick={() => setCropModalSrc(rawUploadedIconSrc || iconPreview)}
+                            className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 flex items-center gap-1 cursor-pointer"
+                          >
+                            <Crop className="w-3 h-3" />
+                            <span>Edit / Crop Icon</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleClearIcon}
+                            className="text-[11px] text-rose-500 hover:text-rose-600 font-medium underline cursor-pointer"
+                          >
+                            Remove custom icon
+                          </button>
+                        </div>
                       )}
                     </div>
 
@@ -2175,9 +2170,11 @@ export const AppWizard: React.FC<AppWizardProps> = ({
           <UpdateVersionModal
             isOpen={showUpdateModal}
             project={project as AppProject}
+            currentUserEmail={currentUser?.email}
             onClose={() => setShowUpdateModal(false)}
             onUpdated={(updated) => {
               setProject(updated);
+              setIconPreview(updated.iconUrl || '');
               onSave(updated);
             }}
             onBuildAndSave={(pid, platform) => {
@@ -2185,6 +2182,19 @@ export const AppWizard: React.FC<AppWizardProps> = ({
             }}
           />
         )}
+
+        {/* Interactive Icon Crop / Zoom / Rotate Modal */}
+        <IconCropModal
+          isOpen={Boolean(cropModalSrc)}
+          imageSrc={cropModalSrc || ''}
+          splashBgColor={project.splashScreen?.bgColor || '#0F172A'}
+          onCancel={() => setCropModalSrc(null)}
+          onApply={(croppedPngDataUrl) => {
+            setIconPreview(croppedPngDataUrl);
+            setProject((prev) => ({ ...prev, iconUrl: croppedPngDataUrl }));
+            setCropModalSrc(null);
+          }}
+        />
 
         {/* Inline Mobile Simulator Preview with Prominent Exit Option */}
         {showInlinePreview && (

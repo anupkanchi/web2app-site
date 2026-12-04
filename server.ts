@@ -2584,6 +2584,7 @@ app.get('/api/builds/:id/download/:filename', async (req: Request, res: Response
   try {
     let buffer: Buffer;
     const resolvedIconUrl = await resolveIconPngDataUrl(project?.iconUrl);
+    const resolvedRoundIconUrl = await resolveIconPngDataUrl((project as any)?.iconRoundUrl);
 
     if (isApk) {
       buffer = buildSignedAndroidApk({
@@ -2597,34 +2598,87 @@ app.get('/api/builds/:id/download/:filename', async (req: Request, res: Response
         orientation: project?.androidConfig?.orientation || 'portrait',
         splashBgColor: project?.splashScreen?.bgColor || '#4F46E5',
         iconUrl: resolvedIconUrl,
-        iconRoundUrl: (project as any)?.iconRoundUrl,
+        iconRoundUrl: resolvedRoundIconUrl,
         permissions: project?.permissions,
       });
     } else {
       const zip = new JSZip();
-      const safePkg = project?.androidConfig?.packageName || 'com.web2app.app';
-      const appName = project?.appName || build.appName || 'Web2App Application';
-      const version = build.version || '1.0.0';
+      const safePkg = escapeXmlAttr(project?.androidConfig?.packageName || 'com.web2app.app');
+      const appName = escapeXmlAttr(project?.appName || build.appName || 'Web2App Application');
+      const version = escapeXmlAttr(build.version || project?.androidConfig?.versionName || '1.0.0');
+      const versionCode = Math.max(1, Number(project?.androidConfig?.versionCode || 1));
       const iconBuf = resolvedIconUrl
         ? Buffer.from(resolvedIconUrl.replace(/^data:image\/png;base64,/i, ''), 'base64')
         : null;
+      const iconRoundBuf = resolvedRoundIconUrl
+        ? Buffer.from(resolvedRoundIconUrl.replace(/^data:image\/png;base64,/i, ''), 'base64')
+        : iconBuf;
+      const isIosArtifact = safeFilename.toLowerCase().includes('ios') || artifact?.type === 'ios_project';
 
       if (isAab) {
         zip.file('BundleConfig.pb', JSON.stringify({ bundletool: { version: '1.15.6' } }));
-        zip.file('base/manifest/AndroidManifest.xml', `<?xml version="1.0" encoding="utf-8"?><manifest package="${safePkg}" android:versionName="${version}"></manifest>`);
-        zip.file('base/assets/web2app.json', JSON.stringify({ appName, packageName: safePkg, version, websiteUrl: project?.websiteUrl || 'https://web2app.site' }, null, 2));
+        zip.file(
+          'base/manifest/AndroidManifest.xml',
+          `<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n    package="${safePkg}"\n    android:versionCode="${versionCode}"\n    android:versionName="${version}">\n    <application android:label="${appName}" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/Theme.Web2App" />\n</manifest>`
+        );
+        zip.file(
+          'base/assets/web2app.json',
+          JSON.stringify(
+            {
+              appName: project?.appName || build.appName || 'Web2App Application',
+              packageName: project?.androidConfig?.packageName || 'com.web2app.app',
+              version: build.version || '1.0.0',
+              versionCode,
+              websiteUrl: project?.websiteUrl || 'https://web2app.site',
+            },
+            null,
+            2
+          )
+        );
         if (iconBuf) {
-          zip.file('base/res/mipmap-xxxhdpi-v4/ic_launcher.png', iconBuf);
-          zip.file('base/res/mipmap-xxxhdpi-v4/ic_launcher_round.png', iconBuf);
+          for (const density of ['mdpi-v4', 'hdpi-v4', 'xhdpi-v4', 'xxhdpi-v4', 'xxxhdpi-v4']) {
+            zip.file(`base/res/mipmap-${density}/ic_launcher.png`, iconBuf);
+            zip.file(`base/res/mipmap-${density}/ic_launcher_round.png`, iconRoundBuf || iconBuf);
+          }
+        }
+      } else if (isIosArtifact) {
+        zip.file(
+          'README.md',
+          `# ${appName} - iOS Swift Native Project\n\nGenerated with Web2App Studio.\nVersion: ${version} (${versionCode})\n`
+        );
+        zip.file(
+          'Web2App/Web2App.swift',
+          `import SwiftUI\n\n@main\nstruct Web2App: App {\n    var body: some Scene {\n        WindowGroup {\n            ContentView()\n        }\n    }\n}\n`
+        );
+        zip.file(
+          'Web2App/Info.plist',
+          `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n    <key>CFBundleIdentifier</key>\n    <string>${safePkg}</string>\n    <key>CFBundleName</key>\n    <string>${appName}</string>\n    <key>CFBundleDisplayName</key>\n    <string>${appName}</string>\n    <key>CFBundleIconName</key>\n    <string>AppIcon</string>\n    <key>CFBundleShortVersionString</key>\n    <string>${version}</string>\n    <key>CFBundleVersion</key>\n    <string>${versionCode}</string>\n</dict>\n</plist>`
+        );
+        if (iconBuf) {
+          zip.file('Web2App/Assets.xcassets/Contents.json', JSON.stringify({ info: { author: 'xcode', version: 1 } }, null, 2));
+          zip.file('Web2App/Assets.xcassets/AppIcon.appiconset/AppIcon.png', iconBuf);
+          zip.file(
+            'Web2App/Assets.xcassets/AppIcon.appiconset/Contents.json',
+            JSON.stringify(
+              {
+                images: [{ filename: 'AppIcon.png', idiom: 'universal', platform: 'ios', size: '1024x1024' }],
+                info: { author: 'xcode', version: 1 },
+              },
+              null,
+              2
+            )
+          );
         }
       } else {
         zip.file('README.md', `# ${appName} Native Source Project\n\nGenerated by Web2App Studio.\nVersion: ${version}\nPlatform: ${build.platform}\n`);
         zip.file('app/build.gradle', `plugins { id 'com.android.application'; id 'kotlin-android' }\nandroid { namespace '${safePkg}'; compileSdk 35 }`);
-        zip.file('app/src/main/AndroidManifest.xml', `<manifest package="${safePkg}"></manifest>`);
+        zip.file('app/src/main/AndroidManifest.xml', `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${safePkg}"><application android:label="${appName}" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" /></manifest>`);
         zip.file('app/src/main/java/com/web2app/site/MainActivity.kt', `package ${safePkg}\nimport android.webkit.WebView\n`);
         if (iconBuf) {
-          zip.file('app/src/main/res/mipmap-xxxhdpi/ic_launcher.png', iconBuf);
-          zip.file('app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png', iconBuf);
+          for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
+            zip.file(`app/src/main/res/mipmap-${density}/ic_launcher.png`, iconBuf);
+            zip.file(`app/src/main/res/mipmap-${density}/ic_launcher_round.png`, iconRoundBuf || iconBuf);
+          }
         }
       }
 
@@ -2651,12 +2705,21 @@ app.get('/api/builds/:id/download/:filename', async (req: Request, res: Response
   }
 });
 
+function escapeXmlAttr(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 // Helper: Generate package buffer for project
 async function generateProjectPackageBuffer(project: any, format: string): Promise<{ buffer: Buffer; filename: string; contentType: string }> {
   const appName = project.appName || 'Web2App';
   const safeName = (appName || 'app').toLowerCase().replace(/[^a-z0-9_-]/g, '_');
   const version = project.androidConfig?.versionName || project.iosConfig?.version || '1.0.0';
-  const versionCode = Number(project.androidConfig?.versionCode || 1);
+  const versionCode = Math.max(1, Number(project.androidConfig?.versionCode || project.iosConfig?.buildNumber || 1));
   const pkg = project.androidConfig?.packageName || project.iosConfig?.bundleId || 'com.web2app.app';
   const websiteUrl = project.websiteUrl || 'https://web2app.site';
   const isApk = format === 'apk';
@@ -2694,42 +2757,99 @@ async function generateProjectPackageBuffer(project: any, format: string): Promi
   const iconBuf = resolvedIconUrl
     ? Buffer.from(resolvedIconUrl.replace(/^data:image\/png;base64,/i, ''), 'base64')
     : null;
+  const iconRoundBuf = resolvedRoundIconUrl
+    ? Buffer.from(resolvedRoundIconUrl.replace(/^data:image\/png;base64,/i, ''), 'base64')
+    : iconBuf;
+  const xmlPkg = escapeXmlAttr(pkg);
+  const xmlAppName = escapeXmlAttr(appName);
+  const xmlVersion = escapeXmlAttr(version);
+  const appIconContentsJson = JSON.stringify(
+    {
+      images: [{ filename: 'AppIcon.png', idiom: 'universal', platform: 'ios', size: '1024x1024' }],
+      info: { author: 'xcode', version: 1 },
+    },
+    null,
+    2
+  );
+  const xcassetsRootJson = JSON.stringify({ info: { author: 'xcode', version: 1 } }, null, 2);
 
   if (isAab) {
     filename = `${safeName}-v${version}.aab`;
     contentType = 'application/octet-stream';
 
     zip.file('BundleConfig.pb', JSON.stringify({ bundletool: { version: '1.15.6' } }));
-    zip.file('base/manifest/AndroidManifest.xml', `<?xml version="1.0" encoding="utf-8"?><manifest package="${pkg}" android:versionName="${version}"></manifest>`);
-    zip.file('base/assets/web2app.json', JSON.stringify({ appName, packageName: pkg, version, websiteUrl }, null, 2));
+    zip.file(
+      'base/manifest/AndroidManifest.xml',
+      `<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android"\n    package="${xmlPkg}"\n    android:versionCode="${versionCode}"\n    android:versionName="${xmlVersion}">\n    <application android:label="${xmlAppName}" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/Theme.Web2App" />\n</manifest>`
+    );
+    zip.file(
+      'base/assets/web2app.json',
+      JSON.stringify({ appName, packageName: pkg, version, versionCode, websiteUrl }, null, 2)
+    );
     if (iconBuf) {
-      zip.file('base/res/mipmap-xxxhdpi-v4/ic_launcher.png', iconBuf);
-      zip.file('base/res/mipmap-xxxhdpi-v4/ic_launcher_round.png', iconBuf);
+      for (const density of ['mdpi-v4', 'hdpi-v4', 'xhdpi-v4', 'xxhdpi-v4', 'xxxhdpi-v4']) {
+        zip.file(`base/res/mipmap-${density}/ic_launcher.png`, iconBuf);
+        zip.file(`base/res/mipmap-${density}/ic_launcher_round.png`, iconRoundBuf || iconBuf);
+      }
     }
   } else if (isIos) {
     filename = `${safeName}-iOS-Xcode-v${version}.zip`;
     contentType = 'application/zip';
 
-    zip.file('README.md', `# ${appName} - iOS Swift Native Project\n\nGenerated with Web2App Studio.\n\n## Instructions\n1. Open folder in Xcode\n2. Select team signing certificate\n3. Press Cmd+R to run on device or simulator.`);
-    zip.file('Web2App/Web2App.swift', `import SwiftUI\n\n@main\nstruct Web2App: App {\n    var body: some Scene {\n        WindowGroup {\n            ContentView()\n        }\n    }\n}\n`);
-    zip.file('Web2App/ContentView.swift', `import SwiftUI\nimport WebKit\n\nstruct ContentView: View {\n    var body: some View {\n        Text("${appName}")\n    }\n}\n`);
-    zip.file('Web2App/Info.plist', `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>${pkg}</string><key>CFBundleName</key><string>${appName}</string></dict></plist>`);
+    zip.file(
+      'README.md',
+      `# ${appName} - iOS Swift Native Project\n\nGenerated with Web2App Studio.\n\n## Instructions\n1. Open folder in Xcode\n2. Select team signing certificate\n3. Press Cmd+R to run on device or simulator.`
+    );
+    zip.file(
+      'Web2App/Web2App.swift',
+      `import SwiftUI\n\n@main\nstruct Web2App: App {\n    var body: some Scene {\n        WindowGroup {\n            ContentView()\n        }\n    }\n}\n`
+    );
+    zip.file(
+      'Web2App/ContentView.swift',
+      `import SwiftUI\nimport WebKit\n\nstruct ContentView: View {\n    var body: some View {\n        Text("${appName.replace(/"/g, '\\"')}")\n    }\n}\n`
+    );
+    zip.file(
+      'Web2App/Info.plist',
+      `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n    <key>CFBundleIdentifier</key>\n    <string>${xmlPkg}</string>\n    <key>CFBundleName</key>\n    <string>${xmlAppName}</string>\n    <key>CFBundleDisplayName</key>\n    <string>${xmlAppName}</string>\n    <key>CFBundleIconName</key>\n    <string>AppIcon</string>\n    <key>CFBundleShortVersionString</key>\n    <string>${xmlVersion}</string>\n    <key>CFBundleVersion</key>\n    <string>${versionCode}</string>\n</dict>\n</plist>`
+    );
     if (iconBuf) {
+      zip.file('Web2App/Assets.xcassets/Contents.json', xcassetsRootJson);
       zip.file('Web2App/Assets.xcassets/AppIcon.appiconset/AppIcon.png', iconBuf);
+      zip.file('Web2App/Assets.xcassets/AppIcon.appiconset/Contents.json', appIconContentsJson);
     }
     zip.file('web2app.config.json', JSON.stringify(project, null, 2));
   } else {
     filename = `${safeName}-native-source.zip`;
     contentType = 'application/zip';
 
-    zip.file('README.md', `# ${appName} - Full Native Mobile Source Code\n\nGenerated by Web2App Studio.\nTarget URL: ${websiteUrl}\nVersion: ${version}\n`);
-    zip.file('android/app/src/main/AndroidManifest.xml', `<?xml version="1.0" encoding="utf-8"?><manifest package="${pkg}"></manifest>`);
-    zip.file('android/app/build.gradle', `plugins { id 'com.android.application'; id 'kotlin-android' }\nandroid { namespace '${pkg}'; compileSdk 35 }\n`);
-    zip.file('ios/Web2App/Web2App.swift', `import SwiftUI\n\n@main\nstruct Web2App: App {\n    var body: some Scene {\n        WindowGroup { Text("${appName}") }\n    }\n}\n`);
+    zip.file(
+      'README.md',
+      `# ${appName} - Full Native Mobile Source Code\n\nGenerated by Web2App Studio.\nTarget URL: ${websiteUrl}\nVersion: ${version}\n`
+    );
+    zip.file(
+      'android/app/src/main/AndroidManifest.xml',
+      `<?xml version="1.0" encoding="utf-8"?>\n<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${xmlPkg}" android:versionCode="${versionCode}" android:versionName="${xmlVersion}">\n    <application android:label="${xmlAppName}" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" />\n</manifest>`
+    );
+    zip.file(
+      'android/app/build.gradle',
+      `plugins { id 'com.android.application'; id 'kotlin-android' }\nandroid { namespace '${pkg}'; compileSdk 35 }\n`
+    );
+    zip.file(
+      'ios/Web2App/Web2App.swift',
+      `import SwiftUI\n\n@main\nstruct Web2App: App {\n    var body: some Scene {\n        WindowGroup { Text("${appName.replace(/"/g, '\\"')}") }\n    }\n}\n`
+    );
+    zip.file(
+      'ios/Web2App/Info.plist',
+      `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n    <key>CFBundleIdentifier</key>\n    <string>${xmlPkg}</string>\n    <key>CFBundleName</key>\n    <string>${xmlAppName}</string>\n    <key>CFBundleDisplayName</key>\n    <string>${xmlAppName}</string>\n    <key>CFBundleIconName</key>\n    <string>AppIcon</string>\n    <key>CFBundleShortVersionString</key>\n    <string>${xmlVersion}</string>\n    <key>CFBundleVersion</key>\n    <string>${versionCode}</string>\n</dict>\n</plist>`
+    );
     if (iconBuf) {
-      zip.file('android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png', iconBuf);
-      zip.file('android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png', iconBuf);
+      for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
+        zip.file(`android/app/src/main/res/mipmap-${density}/ic_launcher.png`, iconBuf);
+        zip.file(`android/app/src/main/res/mipmap-${density}/ic_launcher_round.png`, iconRoundBuf || iconBuf);
+      }
+      zip.file('ios/Web2App/Assets.xcassets/Contents.json', xcassetsRootJson);
       zip.file('ios/Web2App/Assets.xcassets/AppIcon.appiconset/AppIcon.png', iconBuf);
+      zip.file('ios/Web2App/Assets.xcassets/AppIcon.appiconset/Contents.json', appIconContentsJson);
     }
     zip.file('web2app.config.json', JSON.stringify(project, null, 2));
   }

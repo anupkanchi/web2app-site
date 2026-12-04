@@ -242,7 +242,8 @@ export async function generateAabBlob(
   const pkg = project?.androidConfig?.packageName || 'com.web2app.site';
   const appName = build.appName || project?.appName || 'Web2App Application';
   const url = project?.websiteUrl || 'https://web2app.site';
-  const version = build.version || '1.0.0';
+  const version = build.version || project?.androidConfig?.versionName || '1.0.0';
+  const versionCode = Math.max(1, Number(project?.androidConfig?.versionCode || 1));
   let resolvedIcons: { squareBytes: Uint8Array | null; roundBytes: Uint8Array | null } = {
     squareBytes: null,
     roundBytes: null,
@@ -266,7 +267,7 @@ export async function generateAabBlob(
     `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="${pkg}"
-    android:versionCode="1"
+    android:versionCode="${versionCode}"
     android:versionName="${version}">
     <application android:label="${appName}" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:theme="@style/Theme.Web2App" />
 </manifest>`
@@ -274,8 +275,11 @@ export async function generateAabBlob(
 
   zip.file('base/dex/classes.dex', createDexBinaryHeader());
   if (resolvedIcons.squareBytes) {
-    zip.file('base/res/mipmap-xxxhdpi-v4/ic_launcher.png', resolvedIcons.squareBytes);
-    zip.file('base/res/mipmap-xxxhdpi-v4/ic_launcher_round.png', resolvedIcons.roundBytes || resolvedIcons.squareBytes);
+    const aabDensities = ['mdpi-v4', 'hdpi-v4', 'xhdpi-v4', 'xxhdpi-v4', 'xxxhdpi-v4'];
+    for (const d of aabDensities) {
+      zip.file(`base/res/mipmap-${d}/ic_launcher.png`, resolvedIcons.squareBytes);
+      zip.file(`base/res/mipmap-${d}/ic_launcher_round.png`, resolvedIcons.roundBytes || resolvedIcons.squareBytes);
+    }
   }
 
   zip.file(
@@ -472,10 +476,14 @@ export async function registerShareableProjectSnapshot(
 ): Promise<string | undefined> {
   try {
     let iconDataUrl = project.iconUrl || '';
+    let iconRoundDataUrl = (project as any).iconRoundUrl || '';
     if (iconDataUrl) {
-      const normalized = await resolveProjectIconPngs(iconDataUrl, 192);
+      const normalized = await resolveProjectIconPngs(iconDataUrl, 512);
       if (normalized.squareDataUrl) {
         iconDataUrl = normalized.squareDataUrl;
+      }
+      if (normalized.roundDataUrl) {
+        iconRoundDataUrl = normalized.roundDataUrl;
       }
     }
 
@@ -486,6 +494,7 @@ export async function registerShareableProjectSnapshot(
       developerName: project.developerName || 'web2app.site',
       targetPlatform: project.targetPlatform || 'both',
       iconUrl: iconDataUrl,
+      iconRoundUrl: iconRoundDataUrl,
       splashScreen: project.splashScreen || { bgColor: '#4F46E5', durationSeconds: 2, mode: 'dark' },
       androidConfig: project.androidConfig || {},
       iosConfig: project.iosConfig || {},
@@ -688,6 +697,7 @@ export async function downloadProjectPackage(
   else if (format === 'ios') filename = `${safeName}-iOS-Xcode-v${version}.zip`;
 
   // Normalize custom icon into PNG data URLs first so both server & client embed real PNGs
+  const iconSize = format === 'ios' || format === 'source_zip' || format === 'zip' ? 512 : 192;
   let normalizedIcons: {
     squareDataUrl?: string;
     roundDataUrl?: string;
@@ -695,7 +705,7 @@ export async function downloadProjectPackage(
     roundBytes: Uint8Array | null;
   } = { squareBytes: null, roundBytes: null };
   try {
-    normalizedIcons = await resolveProjectIconPngs(project.iconUrl, 192);
+    normalizedIcons = await resolveProjectIconPngs(project.iconUrl, iconSize);
   } catch {
     normalizedIcons = { squareBytes: null, roundBytes: null };
   }
