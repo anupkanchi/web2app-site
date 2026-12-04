@@ -49,6 +49,7 @@ interface MobileDevicePreviewProps {
   onClose?: () => void;
   defaultShowQr?: boolean;
   onOpenModal?: () => void;
+  allowAppDownloadQr?: boolean;
 }
 
 export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
@@ -67,6 +68,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
   onClose,
   defaultShowQr = false,
   onOpenModal,
+  allowAppDownloadQr = true,
 }) => {
   const [deviceType, setDeviceType] = useState<'iphone' | 'android'>(
     targetPlatform === 'android' ? 'android' : 'iphone'
@@ -79,7 +81,9 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
   const [useProxy, setUseProxy] = useState(true);
   const [iframeKey, setIframeKey] = useState(1);
   const [showQrPanel, setShowQrPanel] = useState(defaultShowQr);
-  const [qrMode, setQrMode] = useState<'app_download' | 'website_url'>('app_download');
+  const [qrMode, setQrMode] = useState<'app_download' | 'website_url'>(
+    allowAppDownloadQr ? 'app_download' : 'website_url'
+  );
   const [qrDownloadFormat, setQrDownloadFormat] = useState<'apk' | 'aab' | 'ios'>(
     targetPlatform === 'ios' ? 'ios' : 'apk'
   );
@@ -92,19 +96,44 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
       ? { width: window.innerWidth, height: window.innerHeight }
       : { width: 1280, height: 800 }
   );
+  const [containerWidth, setContainerWidth] = useState<number>(0);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setShowQrPanel(defaultShowQr);
   }, [defaultShowQr]);
 
   useEffect(() => {
+    if (!allowAppDownloadQr && qrMode !== 'website_url') {
+      setQrMode('website_url');
+    }
+  }, [allowAppDownloadQr, qrMode]);
+
+  useEffect(() => {
     const onResize = () => {
       setViewport({ width: window.innerWidth, height: window.innerHeight });
     };
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
+
+    const el = containerRef.current;
+    let observer: ResizeObserver | null = null;
+    if (el) {
+      setContainerWidth(el.clientWidth);
+      if (typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver((entries) => {
+          const w = entries[0]?.contentRect?.width;
+          if (w && w > 0) setContainerWidth(w);
+        });
+        observer.observe(el);
+      }
+    }
+
+    return () => {
+      window.removeEventListener('resize', onResize);
+      if (observer) observer.disconnect();
+    };
+  }, [isFullscreen]);
 
   const formattedUrl = url
     ? /^https?:\/\//i.test(url)
@@ -180,8 +209,10 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
 
   const [qrShareId, setQrShareId] = useState<string | undefined>(undefined);
 
+  const effectiveQrMode = allowAppDownloadQr ? qrMode : 'website_url';
+
   useEffect(() => {
-    if (!showQrPanel || qrMode !== 'app_download') return;
+    if (!allowAppDownloadQr || !showQrPanel || effectiveQrMode !== 'app_download') return;
     let cancelled = false;
     registerShareableProjectSnapshot(previewProject)
       .then((sid) => {
@@ -191,10 +222,10 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [showQrPanel, qrMode, iconUrl, appName, formattedUrl, packageName, version, versionCode, projectId, splashBg]);
+  }, [allowAppDownloadQr, showQrPanel, effectiveQrMode, iconUrl, appName, formattedUrl, packageName, version, versionCode, projectId, splashBg]);
 
   const appDownloadQrUrl = getShareableAppDownloadUrl(previewProject, qrDownloadFormat, qrShareId);
-  const activeQrTarget = qrMode === 'app_download' ? appDownloadQrUrl : formattedUrl;
+  const activeQrTarget = effectiveQrMode === 'app_download' ? appDownloadQrUrl : formattedUrl;
 
   const qrFormatLabel =
     qrDownloadFormat === 'apk'
@@ -265,13 +296,18 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
   const phoneHeight = isLandscape ? 380 : 760;
 
   // Responsive auto-fit scale so device screen never clips off smaller viewports
-  const availWidth = Math.max(240, viewport.width - (isFullscreen ? 48 : 64));
+  const fallbackAvailWidth = Math.max(220, viewport.width - (isFullscreen ? 36 : 76));
+  const availWidth = containerWidth > 0 ? Math.max(220, containerWidth - 8) : fallbackAvailWidth;
   const availHeight = Math.max(360, viewport.height - (isFullscreen ? 140 : 210));
-  const autoFitScale = Math.min(1, availWidth / phoneWidth, availHeight / phoneHeight);
-  const effectiveScale = Math.max(0.45, Math.min(1.25, autoFitScale * (zoom / 100)));
+  const maxWidthScale = availWidth / phoneWidth;
+  const autoFitScale = Math.min(1, maxWidthScale, availHeight / phoneHeight);
+  const effectiveScale = Math.max(0.32, Math.min(1.25, maxWidthScale, autoFitScale * (zoom / 100)));
 
   const content = (
-    <div className={`flex flex-col items-center ${isFullscreen ? 'h-full justify-center p-4' : ''}`}>
+    <div
+      ref={containerRef}
+      className={`w-full max-w-full overflow-hidden flex flex-col items-center ${isFullscreen ? 'h-full justify-center p-4' : ''}`}
+    >
       {/* Control Bar */}
       <div className="w-full max-w-2xl mb-3 flex flex-wrap items-center justify-center sm:justify-between gap-2 px-1 text-xs text-slate-600 dark:text-slate-400">
         {/* Device Switcher */}
@@ -453,75 +489,77 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
               </div>
             )}
           </div>
-          <div className="flex-1 min-w-0 text-center sm:text-left space-y-2">
+          <div className="w-full flex-1 min-w-0 text-center sm:text-left space-y-2">
             <div className="flex flex-wrap items-center justify-center sm:justify-between gap-2">
               <div className="flex items-center gap-1.5">
                 <QrCode className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
                 <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                  {qrMode === 'app_download'
+                  {effectiveQrMode === 'app_download'
                     ? `Scan to Download App (${qrFormatLabel}) — No Login`
                     : 'Scan to Open Target Website'}
                 </h4>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
-              <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]">
-                <button
-                  type="button"
-                  id="qr-mode-download-btn"
-                  onClick={() => setQrMode('app_download')}
-                  className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
-                    qrMode === 'app_download'
-                      ? 'bg-emerald-600 text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
-                  }`}
-                >
-                  Download App
-                </button>
-                <button
-                  type="button"
-                  id="qr-mode-website-btn"
-                  onClick={() => setQrMode('website_url')}
-                  className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
-                    qrMode === 'website_url'
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
-                  }`}
-                >
-                  Open Website URL
-                </button>
-              </div>
-
-              {qrMode === 'app_download' && (
+            {allowAppDownloadQr && (
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
                 <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]">
-                  {(
-                    [
-                      { id: 'apk', label: 'Android .APK' },
-                      { id: 'aab', label: 'Android .AAB' },
-                      { id: 'ios', label: 'iPhone / iOS' },
-                    ] as const
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      id={`preview-qr-format-${opt.id}-btn`}
-                      onClick={() => setQrDownloadFormat(opt.id)}
-                      className={`px-2 py-1 rounded-md font-semibold transition-all cursor-pointer ${
-                        qrDownloadFormat === opt.id
-                          ? 'bg-indigo-600 text-white shadow-xs'
-                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
+                  <button
+                    type="button"
+                    id="qr-mode-download-btn"
+                    onClick={() => setQrMode('app_download')}
+                    className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                      effectiveQrMode === 'app_download'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                    }`}
+                  >
+                    Download App
+                  </button>
+                  <button
+                    type="button"
+                    id="qr-mode-website-btn"
+                    onClick={() => setQrMode('website_url')}
+                    className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                      effectiveQrMode === 'website_url'
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                    }`}
+                  >
+                    Open Website URL
+                  </button>
                 </div>
-              )}
-            </div>
+
+                {effectiveQrMode === 'app_download' && (
+                  <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px]">
+                    {(
+                      [
+                        { id: 'apk', label: 'Android .APK' },
+                        { id: 'aab', label: 'Android .AAB' },
+                        { id: 'ios', label: 'iPhone / iOS' },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        id={`preview-qr-format-${opt.id}-btn`}
+                        onClick={() => setQrDownloadFormat(opt.id)}
+                        className={`px-2 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                          qrDownloadFormat === opt.id
+                            ? 'bg-indigo-600 text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-              {qrMode === 'app_download'
+              {effectiveQrMode === 'app_download'
                 ? qrDownloadFormat === 'ios'
                   ? 'Scan with your iPhone camera to download the iOS Xcode project bundle with your custom AppIcon—no login required.'
                   : `Scan with your phone camera to download the ${qrFormatLabel} package with your updated icon directly—no login required.`
@@ -531,16 +569,18 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
               {activeQrTarget}
             </div>
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-0.5">
-              <button
-                type="button"
-                id="qr-direct-apk-download-btn"
-                onClick={handleDirectApkDownload}
-                disabled={downloadingApk}
-                className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{downloadingApk ? 'Building...' : `Download ${qrDownloadFormat === 'ios' ? 'iOS .ZIP' : qrFormatLabel}`}</span>
-              </button>
+              {allowAppDownloadQr && (
+                <button
+                  type="button"
+                  id="qr-direct-apk-download-btn"
+                  onClick={handleDirectApkDownload}
+                  disabled={downloadingApk}
+                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{downloadingApk ? 'Building...' : `Download ${qrDownloadFormat === 'ios' ? 'iOS .ZIP' : qrFormatLabel}`}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={async () => {
@@ -615,14 +655,14 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
 
       {/* Realistic Device Frame */}
       <div
-        className="flex items-start justify-center overflow-visible"
+        className="relative mx-auto shrink-0"
         style={{
           width: `${Math.round(phoneWidth * effectiveScale)}px`,
           height: `${Math.round(phoneHeight * effectiveScale)}px`,
         }}
       >
         <div
-          className="transition-transform duration-200 origin-top-left flex items-center justify-center"
+          className="absolute top-0 left-0 transition-transform duration-200 origin-top-left"
           style={{
             width: `${phoneWidth}px`,
             height: `${phoneHeight}px`,

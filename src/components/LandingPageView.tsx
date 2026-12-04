@@ -29,12 +29,14 @@ interface LandingPageViewProps {
   onStartNow: (url?: string) => void;
   onOpenAuth: () => void;
   onPreviewModal?: (url: string, appName?: string) => void;
+  isLoggedIn?: boolean;
 }
 
 export const LandingPageView: React.FC<LandingPageViewProps> = ({
   onStartNow,
   onOpenAuth,
   onPreviewModal,
+  isLoggedIn = false,
 }) => {
   const [quickUrl, setQuickUrl] = useState('');
   const [previewUrl, setPreviewUrl] = useState('https://example.com');
@@ -212,23 +214,23 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
   ];
 
   return (
-    <div className="space-y-20 pb-16">
+    <div className="w-full max-w-full overflow-x-clip space-y-14 sm:space-y-20 pb-16">
       {/* HERO SECTION */}
-      <section className="relative pt-12 pb-20 px-4 sm:px-6 max-w-7xl mx-auto">
-        <div className="text-center max-w-3xl mx-auto mb-10">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-xs font-semibold mb-6 shadow-xs">
-            <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
-            <span>Modern Native App Packaging Engine</span>
+      <section className="relative pt-8 sm:pt-12 pb-12 sm:pb-20 px-4 sm:px-6 max-w-7xl mx-auto">
+        <div className="text-center max-w-3xl mx-auto mb-8 sm:mb-10">
+          <div className="inline-flex items-center gap-1.5 sm:gap-2 px-3 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 text-[11px] sm:text-xs font-semibold mb-5 sm:mb-6 shadow-xs max-w-full">
+            <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+            <span className="truncate">Modern Native App Packaging Engine</span>
           </div>
 
-          <h1 className="text-4xl sm:text-5xl lg:text-6xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-[1.15]">
+          <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold text-slate-900 dark:text-white tracking-tight leading-[1.15] break-words">
             Convert any website into a{' '}
             <span className="bg-clip-text text-transparent bg-gradient-to-r from-indigo-600 to-sky-600">
               native mobile app
             </span>
           </h1>
 
-          <p className="mt-4 text-base sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed">
+          <p className="mt-4 text-sm sm:text-lg text-slate-600 dark:text-slate-300 leading-relaxed">
             Turn your web application, e-commerce storefront, or dashboard into production-ready Android APK/AAB and iOS packages in minutes. Zero boilerplate required.
           </p>
 
@@ -270,29 +272,29 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
             </div>
           )}
 
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-6 text-xs text-slate-500 dark:text-slate-400">
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs text-slate-500 dark:text-slate-400">
             <span className="flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> Google Play &amp; App Store Ready
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> Google Play &amp; App Store Ready
             </span>
             <span className="flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> Export Raw Kotlin &amp; Swift
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> Export Raw Kotlin &amp; Swift
             </span>
             <span className="flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> Live Interactive Simulator &amp; QR Test
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> Live Interactive Simulator &amp; QR Test
             </span>
           </div>
         </div>
 
         {/* Live Interactive Hero Demo Phone */}
-        <div id="live-interactive-simulator-section" className="mt-10 flex justify-center">
-          <div className="w-full max-w-3xl p-4 sm:p-6 rounded-3xl bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 shadow-2xl backdrop-blur-sm flex flex-col items-center">
-            <div className="w-full flex flex-wrap items-center justify-between gap-2 mb-4 px-1">
-              <div className="flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                <span className="text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider">
+        <div id="live-interactive-simulator-section" className="mt-8 sm:mt-10 flex justify-center">
+          <div className="w-full max-w-3xl p-3 sm:p-6 rounded-2xl sm:rounded-3xl bg-slate-100 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 shadow-2xl backdrop-blur-sm flex flex-col items-center overflow-hidden">
+            <div className="w-full flex flex-wrap items-center justify-between gap-2 mb-4 px-1 min-w-0">
+              <div className="flex items-center gap-2 min-w-0 max-w-full">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                <span className="text-[11px] sm:text-xs font-bold text-slate-700 dark:text-slate-200 uppercase tracking-wider shrink-0">
                   Live Interactive Simulator
                 </span>
-                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-[200px]">
+                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
                   ({previewUrl.replace(/^https?:\/\//i, '')})
                 </span>
               </div>
@@ -301,7 +303,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                   type="button"
                   id="landing-open-preview-modal-btn"
                   onClick={() => onPreviewModal(previewUrl, previewAppName)}
-                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 text-indigo-600 dark:text-indigo-400 border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 text-indigo-600 dark:text-indigo-400 border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer shrink-0"
                 >
                   <QrCode className="w-3.5 h-3.5" />
                   <span>Open Preview Modal &amp; QR</span>
@@ -315,31 +317,36 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               targetPlatform="both"
               splashBg="#0F172A"
               validationResult={previewValidation}
+              allowAppDownloadQr={Boolean(isLoggedIn)}
               onOpenModal={onPreviewModal ? () => onPreviewModal(previewUrl, previewAppName) : undefined}
               className="w-full max-w-2xl"
             />
 
-            {/* Bottom Action Bar: Download APK (No Login) + Convert App (Full Studio) */}
+            {/* Bottom Action Bar */}
             <div className="w-full mt-6 pt-5 border-t border-slate-200/80 dark:border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-4 px-2">
               <div className="text-center sm:text-left">
                 <div className="text-sm font-bold text-slate-900 dark:text-white">
                   Ready to turn {previewUrl.replace(/^https?:\/\//i, '')} into a mobile app?
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Download an instant Android .APK right away without signing in, or sign in to customize icons &amp; iOS builds.
+                  {isLoggedIn
+                    ? 'Download an instant Android .APK right away or customize icons, splash screens & iOS builds in Studio.'
+                    : 'Sign in to customize app icons, splash screens, and generate signed Android APK/AAB and iOS packages.'}
                 </p>
               </div>
               <div className="w-full sm:w-auto flex flex-col sm:flex-row items-center gap-2.5 shrink-0">
-                <button
-                  id="landing-download-apk-btn"
-                  type="button"
-                  onClick={handleDownloadApkNoLogin}
-                  disabled={downloadingApk}
-                  className="w-full sm:w-auto py-3.5 px-5 rounded-xl font-bold text-sm bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white shadow-lg shadow-emerald-600/20 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>{downloadingApk ? 'Building APK...' : 'Download .APK'}</span>
-                </button>
+                {isLoggedIn && (
+                  <button
+                    id="landing-download-apk-btn"
+                    type="button"
+                    onClick={handleDownloadApkNoLogin}
+                    disabled={downloadingApk}
+                    className="w-full sm:w-auto py-3.5 px-5 rounded-xl font-bold text-sm bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white shadow-lg shadow-emerald-600/20 transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>{downloadingApk ? 'Building APK...' : 'Download .APK'}</span>
+                  </button>
+                )}
                 <button
                   id="landing-convert-app-btn"
                   type="button"
@@ -425,7 +432,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
 
       {/* HOW IT WORKS */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6">
-        <div className="p-8 sm:p-12 rounded-3xl bg-slate-900 text-white shadow-xl relative overflow-hidden">
+        <div className="p-6 sm:p-12 rounded-2xl sm:rounded-3xl bg-slate-900 text-white shadow-xl relative overflow-hidden">
           <div className="max-w-2xl">
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight">Four simple steps to your app store launch</h2>
             <p className="text-slate-400 text-xs sm:text-sm mt-2">
@@ -501,7 +508,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
 
       {/* BOTTOM CTA */}
       <section className="max-w-5xl mx-auto px-4 sm:px-6 text-center">
-        <div className="p-8 sm:p-12 rounded-3xl bg-gradient-to-r from-indigo-600 via-indigo-700 to-sky-600 text-white shadow-xl">
+        <div className="p-6 sm:p-12 rounded-2xl sm:rounded-3xl bg-gradient-to-r from-indigo-600 via-indigo-700 to-sky-600 text-white shadow-xl">
           <h2 className="text-2xl sm:text-3xl font-bold">Ready to build your mobile application?</h2>
           <p className="mt-2 text-xs sm:text-sm text-indigo-100 max-w-xl mx-auto">
             Experience the ease of Web2App Studio. Test your website in the live mobile simulator and download your native Android or iOS project today.

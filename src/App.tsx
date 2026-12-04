@@ -489,15 +489,15 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans transition-colors">
       {/* Platform Announcements Banner (if any) */}
       {announcements.length > 0 && activeTab !== 'admin' && (
-        <div className="bg-amber-500 text-slate-950 text-xs px-4 py-2 font-medium flex items-center justify-between shadow-xs">
-          <div className="max-w-7xl mx-auto flex items-center gap-2">
-            <span className="font-bold uppercase tracking-wider text-[10px] px-1.5 py-0.5 rounded bg-slate-950 text-amber-400">
+        <div className="w-full bg-amber-500 text-slate-950 text-xs px-3 sm:px-4 py-2 font-medium shadow-xs">
+          <div className="max-w-7xl w-full mx-auto flex items-start sm:items-center gap-2 min-w-0">
+            <span className="font-bold uppercase tracking-wider text-[10px] px-1.5 py-0.5 rounded bg-slate-950 text-amber-400 shrink-0">
               Notice
             </span>
-            <span>{announcements[0].message}</span>
+            <span className="min-w-0 break-words leading-snug">{announcements[0].message}</span>
           </div>
         </div>
       )}
@@ -613,10 +613,11 @@ export default function App() {
       )}
 
       {/* Main Routed View Container */}
-      <main className="flex-1">
+      <main className="flex-1 w-full min-w-0">
         {/* LANDING PAGE (Public) */}
         {activeTab === 'landing' && (
           <LandingPageView
+            isLoggedIn={Boolean(currentUser)}
             onStartNow={(url) => {
               if (!currentUser) {
                 setPendingConvertUrl(url || null);
@@ -776,6 +777,7 @@ export default function App() {
                 versionCode={previewingProject.androidConfig?.versionCode}
                 projectId={previewingProject.id}
                 defaultShowQr={true}
+                allowAppDownloadQr={Boolean(currentUser)}
                 onClose={() => setPreviewingProject(null)}
               />
             </div>

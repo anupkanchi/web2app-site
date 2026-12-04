@@ -253,7 +253,7 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
                       </div>
                     )}
                   </div>
-                  <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1.5 text-center sm:text-left min-w-0 flex-1">
+                  <div className="w-full text-[11px] text-slate-600 dark:text-slate-300 space-y-1.5 text-center sm:text-left min-w-0 flex-1">
                     <p className="leading-relaxed">
                       {qrFormat === 'ios'
                         ? <>Scan on your iPhone to download the iOS Xcode bundle for <strong>{project.appName}</strong> with your custom AppIcon—no login required.</>
