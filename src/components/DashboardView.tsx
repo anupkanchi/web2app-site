@@ -28,22 +28,26 @@ import { UpdateVersionModal } from './UpdateVersionModal';
 
 interface DashboardViewProps {
   projects: AppProject[];
+  currentUserEmail?: string;
   onNewApp: () => void;
   onEditApp: (project: AppProject) => void;
   onPreviewApp: (project: AppProject) => void;
   onBuildApp: (projectId: string, platform: Platform) => void;
   onDeleteApp: (projectId: string) => void;
   onProjectUpdated?: (project: AppProject) => void;
+  onProjectTransferred?: (projectId: string, newOwner: { id: string; name: string; email: string }) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   projects,
+  currentUserEmail,
   onNewApp,
   onEditApp,
   onPreviewApp,
   onBuildApp,
   onDeleteApp,
   onProjectUpdated,
+  onProjectTransferred,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [platformFilter, setPlatformFilter] = useState<'all' | 'android' | 'ios' | 'both'>('all');
@@ -52,6 +56,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [selectedDownloadProject, setSelectedDownloadProject] = useState<AppProject | null>(null);
   const [selectedUpdateProject, setSelectedUpdateProject] = useState<AppProject | null>(null);
   const [dashboardError, setDashboardError] = useState<string | null>(null);
+  const [dashboardNotice, setDashboardNotice] = useState<string | null>(null);
 
   const filteredProjects = projects
     .filter((p) => {
@@ -100,6 +105,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             type="button"
             onClick={() => setDashboardError(null)}
             className="text-rose-600 hover:underline font-semibold cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+      {dashboardNotice && (
+        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            <span>{dashboardNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDashboardNotice(null)}
+            className="text-emerald-700 dark:text-emerald-300 hover:underline font-semibold cursor-pointer"
           >
             Dismiss
           </button>
@@ -439,9 +459,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <UpdateVersionModal
           isOpen={!!selectedUpdateProject}
           project={selectedUpdateProject}
+          currentUserEmail={currentUserEmail}
           onClose={() => setSelectedUpdateProject(null)}
           onUpdated={(updated) => {
             if (onProjectUpdated) onProjectUpdated(updated);
+          }}
+          onTransferred={(pid, newOwner) => {
+            setDashboardNotice(
+              `Ownership of "${selectedUpdateProject.appName}" has been transferred to ${newOwner.name} (${newOwner.email}).`
+            );
+            if (onProjectTransferred) onProjectTransferred(pid, newOwner);
           }}
           onBuildAndSave={(pid, platform) => {
             onBuildApp(pid, platform);

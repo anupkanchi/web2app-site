@@ -101,13 +101,14 @@ function userMatchesRecord(
   user: UserProfile | null,
   record?: { userId?: string; userEmail?: string } | null
 ): boolean {
-  if (!record) return false;
-  if (!user) return false;
+  if (!record || !user) return false;
   if (user.role === 'admin' || user.role === 'super_admin') return true;
-  if (record.userId === user.id) return true;
   const uEmail = (user.email || '').trim().toLowerCase();
   const rEmail = (record.userEmail || '').trim().toLowerCase();
-  if (uEmail && rEmail && uEmail === rEmail) return true;
+  if (uEmail && rEmail) {
+    return uEmail === rEmail;
+  }
+  if (record.userId === user.id) return true;
   if (!rEmail && record.userId === 'usr_local') return true;
   return false;
 }
@@ -1761,6 +1762,191 @@ export const api = {
     persistLocalProjects(localProjectsCache);
     safeSupabaseSync(supabase.from('projects').upsert([copy]), 2500).catch(() => {});
     return copy;
+  },
+
+  async findUserByEmail(
+    email: string
+  ): Promise<{ id: string; name: string; email: string; avatarUrl?: string; isSelf?: boolean } | null> {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw new Error('Please enter a valid email address.');
+    }
+
+    const currentUser = getCachedUser();
+
+    // 1. Try Express backend directory
+    try {
+      let res = await fetchWithAuth(`/api/users/find?email=${encodeURIComponent(cleanEmail)}`);
+      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+        res = await fetchWithAuth(`/api/users/find?email=${encodeURIComponent(cleanEmail)}`);
+      }
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && !contentType.includes('text/html')) {
+        const data = await parseJsonResponse<{
+          user: { id: string; name: string; email: string; avatarUrl?: string; isSelf?: boolean };
+        }>(res, 'Failed to look up user');
+        return data.user || null;
+      }
+
+      const rawText = await res.text();
+      if (!isBackendUnavailable(res, rawText)) {
+        if (res.status === 404) {
+          return null;
+        }
+        try {
+          const parsed = JSON.parse(rawText);
+          throw new Error(parsed.error || parsed.message || 'Failed to find user');
+        } catch (parseErr: any) {
+          if (parseErr instanceof SyntaxError) {
+            throw new Error(`User lookup failed (HTTP ${res.status})`);
+          }
+          throw parseErr;
+        }
+      }
+    } catch (err: any) {
+      const isNetworkOrStaticError =
+        !err?.message ||
+        err?.name === 'AbortError' ||
+        err.message.includes('aborted') ||
+        err.message.includes('Failed to fetch') ||
+        err.message.includes('NetworkError') ||
+        err.message.includes('Load failed') ||
+        err instanceof SyntaxError;
+      if (!isNetworkOrStaticError) throw err;
+    }
+
+    // 2. Static host fallback: query Supabase profiles table
+    try {
+      const sbRes = await safeSupabaseSync(
+        supabase.from('profiles').select('id, name, email, status').ilike('email', cleanEmail).maybeSingle(),
+        2500
+      );
+      if (sbRes && !sbRes.error && sbRes.data?.email) {
+        const status = sbRes.data.status || 'active';
+        if (status !== 'suspended' && status !== 'banned') {
+          const matchedEmail = String(sbRes.data.email).trim().toLowerCase();
+          return {
+            id: sbRes.data.id || `usr_${Date.now()}`,
+            name: sbRes.data.name || matchedEmail.split('@')[0],
+            email: matchedEmail,
+            isSelf: !!currentUser?.email && matchedEmail === currentUser.email.trim().toLowerCase(),
+          };
+        }
+      }
+    } catch {
+      // ignore optional Supabase profile lookup error
+    }
+
+    return null;
+  },
+
+  async transferProjectOwnership(
+    projectId: string,
+    targetEmail: string
+  ): Promise<{
+    project: AppProject;
+    newOwner: { id: string; name: string; email: string; avatarUrl?: string };
+  }> {
+    const cleanTargetEmail = targetEmail.trim().toLowerCase();
+    if (!cleanTargetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanTargetEmail)) {
+      throw new Error('Please enter a valid recipient email address.');
+    }
+
+    const syncLocalAndSupabaseAfterTransfer = async (
+      transferredProject: AppProject,
+      newOwner: { id: string; name: string; email: string; avatarUrl?: string }
+    ) => {
+      localProjectsCache = localProjectsCache.map((p) =>
+        p.id === transferredProject.id ? transferredProject : p
+      );
+      persistLocalProjects(localProjectsCache);
+
+      const updatedBuilds: BuildJob[] = [];
+      localBuildsCache = localBuildsCache.map((b) => {
+        if (b.projectId === transferredProject.id) {
+          const nextBuild = {
+            ...b,
+            userId: newOwner.id,
+            userEmail: newOwner.email.toLowerCase(),
+          };
+          updatedBuilds.push(nextBuild);
+          return nextBuild;
+        }
+        return b;
+      });
+      persistLocalBuilds(localBuildsCache);
+
+      await safeSupabaseSync(supabase.from('projects').upsert([transferredProject]), 2000);
+      if (updatedBuilds.length > 0) {
+        safeSupabaseSync(supabase.from('builds').upsert(updatedBuilds), 2000).catch(() => {});
+      }
+    };
+
+    // 1. Try Express backend transfer endpoint
+    try {
+      let res = await fetchWithAuth(`/api/projects/${projectId}/transfer`, {
+        method: 'POST',
+        body: JSON.stringify({ targetEmail: cleanTargetEmail }),
+      });
+      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+        res = await fetchWithAuth(`/api/projects/${projectId}/transfer`, {
+          method: 'POST',
+          body: JSON.stringify({ targetEmail: cleanTargetEmail }),
+        });
+      }
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && !contentType.includes('text/html')) {
+        const data = await parseJsonResponse<{
+          ok: boolean;
+          project: AppProject;
+          newOwner: { id: string; name: string; email: string; avatarUrl?: string };
+        }>(res, 'Failed to transfer ownership');
+        await syncLocalAndSupabaseAfterTransfer(data.project, data.newOwner);
+        return { project: data.project, newOwner: data.newOwner };
+      }
+
+      const rawText = await res.text();
+      if (!isBackendUnavailable(res, rawText)) {
+        try {
+          const parsed = JSON.parse(rawText);
+          throw new Error(parsed.error || parsed.message || 'Failed to transfer ownership');
+        } catch (parseErr: any) {
+          if (parseErr instanceof SyntaxError) {
+            throw new Error(`Failed to transfer ownership (HTTP ${res.status})`);
+          }
+          throw parseErr;
+        }
+      }
+    } catch (err: any) {
+      const isNetworkOrStaticError =
+        !err?.message ||
+        err?.name === 'AbortError' ||
+        err.message.includes('aborted') ||
+        err.message.includes('Failed to fetch') ||
+        err.message.includes('NetworkError') ||
+        err.message.includes('Load failed') ||
+        err instanceof SyntaxError;
+      if (!isNetworkOrStaticError) throw err;
+    }
+
+    // 2. Static host fallback
+    const foundUser = await this.findUserByEmail(cleanTargetEmail);
+    if (!foundUser) {
+      throw new Error('No active registered user found with that email address.');
+    }
+    if (foundUser.isSelf) {
+      throw new Error('This app already belongs to your account.');
+    }
+
+    const existing = localProjectsCache.find((p) => p.id === projectId) || (await this.getProject(projectId));
+    const transferred: AppProject = {
+      ...existing,
+      userId: foundUser.id,
+      userEmail: foundUser.email.toLowerCase(),
+      lastModified: new Date().toISOString(),
+    };
+    await syncLocalAndSupabaseAfterTransfer(transferred, foundUser);
+    return { project: transferred, newOwner: foundUser };
   },
 
   // User Appeals & Reports

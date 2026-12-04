@@ -616,6 +616,7 @@ export default function App() {
         {(activeTab === 'dashboard' || activeTab === 'my_apps') && (
           <DashboardView
             projects={projects}
+            currentUserEmail={currentUser?.email}
             onNewApp={() => handleStartNewApp()}
             onEditApp={handleEditApp}
             onPreviewApp={(proj) => setPreviewingProject(proj)}
@@ -624,6 +625,11 @@ export default function App() {
             onProjectUpdated={(updated) => {
               setProjects((prev) => [updated, ...prev.filter((p) => p.id !== updated.id)]);
               refreshProjects();
+            }}
+            onProjectTransferred={(projectId) => {
+              setProjects((prev) => prev.filter((p) => p.id !== projectId));
+              refreshProjects();
+              refreshBuilds();
             }}
           />
         )}

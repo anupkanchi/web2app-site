@@ -1996,6 +1996,195 @@ app.post('/api/projects/:id/duplicate', async (req: Request, res: Response) => {
   return res.json({ project: duplicate });
 });
 
+// Find active registered user by email (for app ownership transfer)
+app.get('/api/users/find', async (req: Request, res: Response) => {
+  const actor = await resolveAuthenticatedUser(req);
+  if (!actor) return res.status(401).json({ error: 'Unauthorized' });
+
+  const rawEmail = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
+  if (!rawEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail)) {
+    return res.status(400).json({ error: 'Please enter a valid email address.' });
+  }
+
+  let matchedUser = db.users.find((u) => u.email.toLowerCase() === rawEmail);
+
+  // Fallback check in Supabase profiles table if not yet cached in local db.users
+  if (!matchedUser) {
+    try {
+      const { data: sbProfile, error: sbErr } = await supabaseServer
+        .from('profiles')
+        .select('id, name, email, status')
+        .ilike('email', rawEmail)
+        .maybeSingle();
+      if (!sbErr && sbProfile?.email) {
+        const status = sbProfile.status || 'active';
+        if (status !== 'suspended' && status !== 'banned') {
+          matchedUser = {
+            id: sbProfile.id || `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: sbProfile.name || rawEmail.split('@')[0],
+            email: String(sbProfile.email).trim().toLowerCase(),
+            role: 'user',
+            plan: 'free',
+            status: 'active',
+            twoFactorEnabled: false,
+            emailVerified: true,
+            avatarUrl: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(sbProfile.name || rawEmail)}`,
+            createdAt: new Date().toISOString(),
+            lastLogin: new Date().toISOString(),
+          };
+        }
+      }
+    } catch {
+      // ignore optional Supabase profiles lookup error
+    }
+  }
+
+  if (!matchedUser || matchedUser.status === 'suspended' || matchedUser.status === 'banned') {
+    return res.status(404).json({ error: 'No active registered user found with that email address.' });
+  }
+
+  return res.json({
+    user: {
+      id: matchedUser.id,
+      name: matchedUser.name,
+      email: matchedUser.email,
+      avatarUrl: matchedUser.avatarUrl,
+      isSelf: matchedUser.email.toLowerCase() === (actor.email || '').trim().toLowerCase(),
+    },
+  });
+});
+
+// Transfer app ownership to another active user by email
+app.post('/api/projects/:id/transfer', async (req: Request, res: Response) => {
+  const actor = await resolveAuthenticatedUser(req);
+  if (!actor) return res.status(401).json({ error: 'Unauthorized' });
+
+  const projectIndex = db.projects.findIndex((p) => p.id === req.params.id);
+  if (projectIndex === -1) return res.status(404).json({ error: 'Project not found' });
+
+  const project = db.projects[projectIndex];
+  const isPrivilegedAdmin = actor.role === 'admin' || actor.role === 'super_admin';
+  if (!userOwnsRecord(actor, project) && !isPrivilegedAdmin) {
+    return res.status(403).json({ error: 'Forbidden: Only the app owner can transfer ownership.' });
+  }
+
+  const rawTargetEmail = typeof req.body?.targetEmail === 'string' ? req.body.targetEmail.trim().toLowerCase() : '';
+  if (!rawTargetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawTargetEmail)) {
+    return res.status(400).json({ error: 'Please provide a valid recipient email address.' });
+  }
+
+  let targetUser = db.users.find((u) => u.email.toLowerCase() === rawTargetEmail);
+  if (!targetUser) {
+    try {
+      const { data: sbProfile, error: sbErr } = await supabaseServer
+        .from('profiles')
+        .select('id, name, email, status')
+        .ilike('email', rawTargetEmail)
+        .maybeSingle();
+      if (!sbErr && sbProfile?.email) {
+        const status = sbProfile.status || 'active';
+        if (status !== 'suspended' && status !== 'banned') {
+          targetUser = {
+            id: sbProfile.id || `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: sbProfile.name || rawTargetEmail.split('@')[0],
+            email: String(sbProfile.email).trim().toLowerCase(),
+            role: 'user',
+            plan: 'free',
+            status: 'active',
+            twoFactorEnabled: false,
+            emailVerified: true,
+            avatarUrl: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(sbProfile.name || rawTargetEmail)}`,
+            createdAt: new Date().toISOString(),
+            lastLogin: new Date().toISOString(),
+          };
+          db.users.push(targetUser);
+        }
+      }
+    } catch {
+      // ignore optional Supabase profiles lookup error
+    }
+  }
+
+  if (!targetUser || targetUser.status === 'suspended' || targetUser.status === 'banned') {
+    return res.status(404).json({ error: 'No active registered user found with that email address.' });
+  }
+
+  const currentProjectOwnerEmail = (project.userEmail || actor.email || '').trim().toLowerCase();
+  if (targetUser.id === project.userId && targetUser.email.toLowerCase() === currentProjectOwnerEmail) {
+    return res.status(400).json({ error: 'This app already belongs to that account.' });
+  }
+
+  const now = new Date().toISOString();
+  const previousOwnerEmail = currentProjectOwnerEmail || actor.email;
+
+  project.userId = targetUser.id;
+  project.userEmail = targetUser.email.toLowerCase();
+  project.lastModified = now;
+  if (!Array.isArray(project.internalNotes)) {
+    project.internalNotes = [];
+  }
+  project.internalNotes.unshift({
+    id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    adminId: actor.id,
+    adminEmail: actor.email,
+    note: `Ownership transferred from ${previousOwnerEmail} to ${targetUser.email}`,
+    createdAt: now,
+  });
+
+  // Reassign existing build history records for this app to the new owner
+  db.builds.forEach((b) => {
+    if (b.projectId === project.id) {
+      b.userId = targetUser!.id;
+      b.userEmail = targetUser!.email.toLowerCase();
+    }
+  });
+
+  db.notifications.unshift({
+    id: `notif_${Date.now()}_from`,
+    userId: actor.id,
+    title: 'App Ownership Transferred',
+    message: `Ownership of "${project.appName}" has been transferred to ${targetUser.name} (${targetUser.email}).`,
+    type: 'info',
+    read: false,
+    createdAt: now,
+  });
+
+  db.notifications.unshift({
+    id: `notif_${Date.now()}_to`,
+    userId: targetUser.id,
+    title: 'You Received an App',
+    message: `${actor.name} (${actor.email}) transferred ownership of "${project.appName}" to your account.`,
+    type: 'success',
+    read: false,
+    createdAt: now,
+  });
+
+  logAudit(
+    actor,
+    'PROJECT_OWNERSHIP_TRANSFERRED',
+    'app',
+    project.id,
+    project.appName,
+    `Transferred from ${previousOwnerEmail} to ${targetUser.email}`,
+    previousOwnerEmail,
+    targetUser.email,
+    req
+  );
+
+  saveDb();
+
+  return res.json({
+    ok: true,
+    project,
+    newOwner: {
+      id: targetUser.id,
+      name: targetUser.name,
+      email: targetUser.email,
+      avatarUrl: targetUser.avatarUrl,
+    },
+  });
+});
+
 // User Appeals
 app.post('/api/appeals', (req: Request, res: Response) => {
   const user = getAuthenticatedUser(req);
