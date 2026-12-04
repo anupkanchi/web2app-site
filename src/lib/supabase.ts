@@ -53,7 +53,7 @@ export async function testSupabaseConnection(): Promise<{
           status: 'reachable_schema_pending',
           projectId: SUPABASE_PROJECT_ID,
           url: SUPABASE_URL,
-          error: `Connected to Supabase project ${SUPABASE_PROJECT_ID}. Table 'projects' not yet migrated in Supabase SQL editor.`,
+          error: "Connected to cloud database. Table 'projects' not yet migrated.",
         };
       }
       return {

@@ -468,7 +468,7 @@ const db: DbSchema = {
   systemHealth: [
     { id: 'srv_auth', name: 'Authentication Service & JWT', status: 'operational', latencyMs: 14, lastChecked: new Date().toISOString() },
     { id: 'srv_db', name: 'Primary Database & Storage', status: 'operational', latencyMs: 2, lastChecked: new Date().toISOString() },
-    { id: 'srv_supabase', name: `Supabase PostgreSQL (${SUPABASE_PROJECT_ID})`, status: 'operational', latencyMs: 35, lastChecked: new Date().toISOString() },
+    { id: 'srv_supabase', name: 'Cloud PostgreSQL Database', status: 'operational', latencyMs: 35, lastChecked: new Date().toISOString() },
     { id: 'srv_storage', name: 'Artifact Storage & CDN', status: 'operational', latencyMs: 38, lastChecked: new Date().toISOString() },
     { id: 'srv_build_mgr', name: 'Build Job Queue Manager', status: 'operational', latencyMs: 22, lastChecked: new Date().toISOString() },
     { id: 'srv_android', name: 'Android Build Worker Cluster', status: 'operational', latencyMs: 65, lastChecked: new Date().toISOString() },
@@ -3146,9 +3146,9 @@ app.get('/api/supabase/status', async (req: Request, res: Response) => {
       keyType: 'publishable',
       schemaStatus: !error ? 'tables_ready' : 'run_schema_sql',
       message: !error
-        ? 'Connected to Supabase PostgreSQL database.'
+        ? 'Connected to primary PostgreSQL database.'
         : hasSchemaError
-        ? 'Connected to Supabase. Database tables pending migration via Supabase SQL Editor.'
+        ? 'Connected to database. Tables pending SQL migration.'
         : error.message,
     });
   } catch (err: any) {

@@ -381,10 +381,9 @@ export const api = {
     const status = await this.checkProviderStatus('google');
     if (status.enabled === false) {
       const err: any = new Error(
-        'Google Sign-In is not enabled yet in your Supabase project (gkmhmuaoztrnqgjjtzsj). Please enable Google in your Supabase Dashboard > Authentication > Providers.'
+        'Google Sign-In is currently unavailable. Please sign in with your email and password.'
       );
       err.isProviderDisabled = true;
-      err.dashboardUrl = status.dashboardUrl || 'https://supabase.com/dashboard/project/gkmhmuaoztrnqgjjtzsj/auth/providers';
       throw err;
     }
 
@@ -404,13 +403,12 @@ export const api = {
     if (error) {
       if (error.message?.includes('not enabled') || error.message?.includes('Unsupported provider')) {
         const err: any = new Error(
-          'Google Sign-In is not enabled in your Supabase project. Please enable Google in Supabase Dashboard > Authentication > Providers.'
+          'Google Sign-In is currently unavailable. Please sign in with your email and password.'
         );
         err.isProviderDisabled = true;
-        err.dashboardUrl = 'https://supabase.com/dashboard/project/gkmhmuaoztrnqgjjtzsj/auth/providers';
         throw err;
       }
-      throw new Error(error.message || 'Failed to initiate Google sign-in with Supabase');
+      throw new Error(error.message || 'Failed to initiate Google sign-in.');
     }
 
     if (!data?.url) {

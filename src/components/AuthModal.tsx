@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   ShieldCheck,
   AlertTriangle,
-  ExternalLink,
   Mail,
   Lock,
   User,
@@ -313,10 +312,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <ShieldCheck className="w-4 h-4" />
             </span>
             <span className="font-bold text-slate-900 dark:text-white text-base">Web2App Studio</span>
-            <span className="ml-auto text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800/60 flex items-center gap-1 whitespace-nowrap">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              Supabase Auth
-            </span>
           </div>
 
           {/* Mode Titles */}
@@ -448,22 +443,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <div className="p-3.5 rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 text-xs">
               <div className="flex items-start gap-2.5">
                 <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                <div className="space-y-1.5 flex-1">
+                <div className="space-y-1 flex-1">
                   <p className="font-semibold text-amber-900 dark:text-amber-200">
-                    Supabase Google OAuth Notice
+                    Google Sign-In Unavailable
                   </p>
                   <p className="text-amber-800 dark:text-amber-300/90 text-[11px] leading-relaxed">
-                    {providerWarning.message || 'Google OAuth provider is not yet enabled in your Supabase dashboard.'}
+                    Google OAuth sign-in is currently unavailable. Please sign in or create an account with your email and password below.
                   </p>
-                  <a
-                    href={providerWarning.dashboardUrl || 'https://supabase.com/dashboard/project/gkmhmuaoztrnqgjjtzsj/auth/providers'}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 hover:underline font-semibold text-xs pt-1"
-                  >
-                    <span>Open Supabase Auth Providers</span>
-                    <ExternalLink className="w-3 h-3" />
-                  </a>
                 </div>
               </div>
             </div>
@@ -1051,16 +1037,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </form>
           )}
 
-          {/* Supabase Security Footer */}
-          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-[11px] text-slate-400 dark:text-slate-500">
-            <div className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block animate-pulse" />
-              <span>Supabase Project:</span>
-            </div>
-            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-              gkmhmuaoztrnqgjjtzsj
-            </span>
-          </div>
         </div>
       </div>
     </div>

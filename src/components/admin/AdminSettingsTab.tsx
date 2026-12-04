@@ -11,14 +11,12 @@ import {
   AlertTriangle,
   Lock,
   Database,
-  ExternalLink,
   Copy,
   Check,
   RefreshCw,
 } from 'lucide-react';
 import { PlatformSettings } from '../../types';
 import { api } from '../../lib/api';
-import { SUPABASE_PROJECT_ID, SUPABASE_URL } from '../../lib/supabase';
 
 interface AdminSettingsTabProps {
   settings: PlatformSettings | null;
@@ -39,7 +37,7 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({ settings: in
     tested: true,
     connected: true,
     status: 'connected',
-    message: `Connected to Supabase project ${SUPABASE_PROJECT_ID}`,
+    message: 'Connected to primary cloud PostgreSQL database.',
   });
   const [copiedSql, setCopiedSql] = useState(false);
   const [copiedTemplate, setCopiedTemplate] = useState(false);
@@ -64,7 +62,7 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({ settings: in
         connected: res.connected,
         status: res.status,
         message: res.connected
-          ? `Connected to Supabase project (${res.projectId}) at ${res.url}`
+          ? 'Connected to primary cloud PostgreSQL database.'
           : res.error || 'Connection failed',
       });
     } catch (e: any) {
@@ -80,7 +78,7 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({ settings: in
   };
 
   const copySqlSchema = () => {
-    const sql = `-- Web2App Studio Supabase SQL Schema
+    const sql = `-- Web2App Studio PostgreSQL Schema
 CREATE TABLE IF NOT EXISTS public.projects (
   id TEXT PRIMARY KEY,
   "userId" TEXT NOT NULL,
@@ -487,7 +485,7 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
           </div>
         </div>
 
-        {/* Supabase PostgreSQL Backend Database */}
+        {/* Cloud PostgreSQL Backend Database */}
         <div className="p-5 rounded-2xl bg-slate-900 border border-emerald-500/30 space-y-4 md:col-span-2">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
@@ -496,13 +494,13 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
               </div>
               <div>
                 <div className="flex items-center gap-2">
-                  <h3 className="text-sm font-bold text-white">Supabase Cloud Database & Backend</h3>
+                  <h3 className="text-sm font-bold text-white">Cloud Database &amp; Backend</h3>
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
                     Connected
                   </span>
                 </div>
                 <p className="text-xs text-slate-400">
-                  Direct PostgREST queries, app project storage, and real-time syncing connected to your project.
+                  Direct PostgreSQL queries, app project storage, and real-time syncing connected to the platform.
                 </p>
               </div>
             </div>
@@ -532,28 +530,28 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
             <div className="p-3 rounded-xl bg-slate-950 border border-slate-800">
               <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
-                Project ID
+                Database Engine
               </span>
-              <span className="text-xs font-mono text-emerald-400 font-semibold selection:bg-emerald-500 selection:text-slate-950">
-                {SUPABASE_PROJECT_ID}
-              </span>
-            </div>
-
-            <div className="p-3 rounded-xl bg-slate-950 border border-slate-800">
-              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
-                Supabase Endpoint
-              </span>
-              <span className="text-xs font-mono text-slate-300 truncate block" title={SUPABASE_URL}>
-                {SUPABASE_URL}
+              <span className="text-xs font-mono text-emerald-400 font-semibold">
+                PostgreSQL Cloud
               </span>
             </div>
 
             <div className="p-3 rounded-xl bg-slate-950 border border-slate-800">
               <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
-                Authentication Key
+                Transport Security
+              </span>
+              <span className="text-xs font-mono text-slate-300 truncate block">
+                TLS 1.3 Encrypted
+              </span>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-950 border border-slate-800">
+              <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
+                Session Auth
               </span>
               <span className="text-xs font-mono text-slate-400 truncate block">
-                sb_publishable_...Kx (Publishable)
+                JWT &amp; OAuth 2.0 Active
               </span>
             </div>
           </div>
@@ -571,31 +569,22 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
             </div>
           )}
 
-          {/* SUPABASE EMAIL OTP CONFIGURATION GUIDE */}
+          {/* EMAIL OTP CONFIGURATION GUIDE */}
           <div className="p-4 rounded-xl bg-slate-950 border border-slate-800 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
                 <h4 className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
-                  <span>Supabase Email Verification Code Template</span>
+                  <span>Email Verification Code Template</span>
                   <span className="px-2 py-0.5 text-[10px] font-semibold bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 rounded-md">
                     Code Only (No Link)
                   </span>
                 </h4>
                 <p className="text-[11px] text-slate-400 mt-0.5">
-                  To send a 6-digit verification code without links, replace the Confirm Signup template in Supabase with this:
+                  To send a 6-digit verification code without links, use this Confirm Signup email template:
                 </p>
               </div>
 
               <div className="flex items-center gap-2">
-                <a
-                  href={`https://supabase.com/dashboard/project/${SUPABASE_PROJECT_ID}/auth/templates`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1 transition-colors"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open Supabase Templates</span>
-                </a>
                 <button
                   type="button"
                   onClick={copyEmailOtpTemplate}
@@ -611,7 +600,7 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
               {emailOtpTemplate}
             </pre>
             <p className="text-[11px] text-slate-400">
-              In Supabase Dashboard &rarr; <strong>Authentication</strong> &rarr; <strong>Email Templates</strong> &rarr; <strong>Confirm signup</strong>, paste this snippet to send <code className="text-indigo-400 font-mono font-semibold">{`{{ .Token }}`}</code> as the 6-digit code.
+              In <strong>Authentication</strong> &rarr; <strong>Email Templates</strong> &rarr; <strong>Confirm signup</strong>, paste this snippet to send <code className="text-indigo-400 font-mono font-semibold">{`{{ .Token }}`}</code> as the 6-digit code.
             </p>
           </div>
         </div>
