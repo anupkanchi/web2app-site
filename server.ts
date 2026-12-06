@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import JSZip from 'jszip';
 import { createServer as createViteServer } from 'vite';
-import { createClient } from '@supabase/supabase-js';
+import { initializeApp as initFirebaseAdminApp, getApps as getFirebaseAdminApps, getApp as getFirebaseAdminApp } from 'firebase-admin/app';
+import { getAuth as getFirebaseAdminAuth } from 'firebase-admin/auth';
 import { buildSignedAndroidApk, inspectApkBuffer } from './server/apkBuilder';
 import {
   UserProfile,
@@ -25,15 +26,24 @@ import {
   UserWarning,
 } from './src/types';
 
-// Supabase Connection
-export const SUPABASE_PROJECT_ID = process.env.SUPABASE_PROJECT_ID || 'gkmhmuaoztrnqgjjtzsj';
-export const SUPABASE_URL = process.env.SUPABASE_URL || `https://${SUPABASE_PROJECT_ID}.supabase.co`;
-export const SUPABASE_ANON_KEY =
-  process.env.SUPABASE_ANON_KEY || 'sb_publishable_ghn7athjgJURilrcYWZ9Gg_HtlghzKx';
-
-export const supabaseServer = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
-  auth: { persistSession: false },
-});
+// Initialize Firebase Admin SDK (no IAM needed for verifyIdToken)
+let firebaseProjectId = '';
+try {
+  const cfgPath = path.join(process.cwd(), 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    const rawCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
+    if (rawCfg?.projectId && rawCfg.projectId !== 'remixed-project-id') {
+      firebaseProjectId = String(rawCfg.projectId);
+    }
+  }
+} catch {
+  // Ignore missing or unreadable firebase config
+}
+const firebaseAdminApp = firebaseProjectId
+  ? getFirebaseAdminApps().length
+    ? getFirebaseAdminApp()
+    : initFirebaseAdminApp({ projectId: firebaseProjectId })
+  : null;
 
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const SESSION_COOKIE_NAME = 'web2app_sid';
@@ -159,11 +169,7 @@ const db: DbSchema = {
       lastLogin: new Date(Date.now() - 6 * 3600 * 1000).toISOString(),
     },
   ],
-  passwords: {
-    usr_superadmin: '1005Denmark',
-    usr_admin: 'admin123',
-    usr_mod: 'mod123',
-  },
+  passwords: {},
   projects: [
     {
       id: 'proj_showcase_news',
@@ -471,7 +477,7 @@ const db: DbSchema = {
   systemHealth: [
     { id: 'srv_auth', name: 'Authentication Service & JWT', status: 'operational', latencyMs: 14, lastChecked: new Date().toISOString() },
     { id: 'srv_db', name: 'Primary Database & Storage', status: 'operational', latencyMs: 2, lastChecked: new Date().toISOString() },
-    { id: 'srv_supabase', name: 'Cloud PostgreSQL Database', status: 'operational', latencyMs: 35, lastChecked: new Date().toISOString() },
+    { id: 'srv_firestore', name: 'Cloud Firestore Database', status: 'operational', latencyMs: 32, lastChecked: new Date().toISOString() },
     { id: 'srv_storage', name: 'Artifact Storage & CDN', status: 'operational', latencyMs: 38, lastChecked: new Date().toISOString() },
     { id: 'srv_build_mgr', name: 'Build Job Queue Manager', status: 'operational', latencyMs: 22, lastChecked: new Date().toISOString() },
     { id: 'srv_android', name: 'Android Build Worker Cluster', status: 'operational', latencyMs: 65, lastChecked: new Date().toISOString() },
@@ -511,14 +517,6 @@ export function saveDb() {
       JSON.stringify({ db, sessions: sessionEntries, revokedSessions: revokedEntries, shareSnapshots: snapshotEntries }, null, 2),
       'utf-8'
     );
-
-    // Asynchronously mirror data to Supabase (non-blocking)
-    if (db.projects && db.projects.length > 0) {
-      Promise.resolve(supabaseServer.from('projects').upsert(db.projects)).catch(() => {});
-    }
-    if (db.builds && db.builds.length > 0) {
-      Promise.resolve(supabaseServer.from('builds').upsert(db.builds)).catch(() => {});
-    }
   } catch (err) {
     console.error('Error saving database to file:', err);
   }
@@ -625,10 +623,7 @@ export function loadDb() {
       }
     }
 
-    // Ensure platform super admin credentials and privileges
-    if (!db.passwords.usr_superadmin) {
-      db.passwords.usr_superadmin = hashPassword('1005Denmark');
-    }
+    // Ensure platform super admin privileges (authentication handled by Firebase Auth)
     const superAdminUser = db.users.find((u) => u.email.toLowerCase() === 'anupkanchi@gmail.com');
     if (superAdminUser) {
       superAdminUser.id = 'usr_superadmin';
@@ -760,33 +755,26 @@ async function resolveAuthenticatedUser(req: Request): Promise<UserProfile | nul
 
   const authHeader = req.headers.authorization;
   const token = authHeader ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
-  if (!token || token.startsWith('w2a.')) return null;
+  if (!token || token.startsWith('w2a.') || !firebaseAdminApp) return null;
 
   try {
-    const { data, error } = await supabaseServer.auth.getUser(token);
-    if (error || !data?.user?.email) return null;
-    const sbUser = data.user;
-    const cleanEmail = String(sbUser.email).trim().toLowerCase();
+    const decoded = await getFirebaseAdminAuth(firebaseAdminApp).verifyIdToken(token);
+    if (!decoded?.email) return null;
+    const cleanEmail = String(decoded.email).trim().toLowerCase();
     const isSuperAdmin = cleanEmail === 'anupkanchi@gmail.com';
     let user = db.users.find((u) => u.email.toLowerCase() === cleanEmail) || null;
     if (!user) {
-      const verifiedName =
-        sbUser.user_metadata?.full_name ||
-        sbUser.user_metadata?.name ||
-        cleanEmail.split('@')[0];
-      const verifiedAvatar =
-        sbUser.user_metadata?.avatar_url ||
-        sbUser.user_metadata?.picture ||
-        undefined;
+      const verifiedName = decoded.name || cleanEmail.split('@')[0];
+      const verifiedAvatar = decoded.picture || undefined;
       user = {
-        id: isSuperAdmin ? 'usr_superadmin' : `usr_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
+        id: isSuperAdmin ? 'usr_superadmin' : decoded.uid,
         name: String(verifiedName),
         email: cleanEmail,
         role: isSuperAdmin ? 'super_admin' : 'user',
         plan: isSuperAdmin ? 'business' : 'free',
         status: 'active',
         twoFactorEnabled: false,
-        emailVerified: true,
+        emailVerified: Boolean(decoded.email_verified),
         avatarUrl:
           verifiedAvatar || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(String(verifiedName))}`,
         createdAt: new Date().toISOString(),
@@ -797,7 +785,6 @@ async function resolveAuthenticatedUser(req: Request): Promise<UserProfile | nul
     } else if (user.status === 'suspended' || user.status === 'banned') {
       return null;
     }
-    activeSessions.set(token, user.id);
     return user;
   } catch {
     return null;
@@ -880,563 +867,8 @@ function recordAuthAudit(userId: string, email: string, action: string, details:
 }
 
 // -------------------------------------------------------------
-// Authentication Endpoints
+// Authentication Endpoints (Firebase ID Token Verified)
 // -------------------------------------------------------------
-app.post('/api/auth/register', (req: Request, res: Response) => {
-  const { name, email, password, confirmPassword } = req.body || {};
-  if (!name || !email || !password) {
-    return res.status(400).json({ error: 'Full name, email address, and password are required.' });
-  }
-  if (password !== confirmPassword) {
-    return res.status(400).json({ error: 'Passwords do not match. Please verify both fields.' });
-  }
-  if (password.length < 6) {
-    return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
-  }
-
-  const cleanEmail = String(email).trim().toLowerCase();
-  const isOwnerEmail = cleanEmail === 'anupkanchi@gmail.com';
-
-  let existing = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
-  if (existing) {
-    if (isOwnerEmail) {
-      existing.name = String(name).trim() || 'Anup Kanchi';
-      existing.role = 'super_admin';
-      existing.plan = 'business';
-      existing.status = 'active';
-      existing.emailVerified = true;
-      existing.lastLogin = new Date().toISOString();
-      db.passwords[existing.id] = hashPassword(password);
-
-      const token = issueSession(res, existing.id, req);
-      saveDb();
-
-      return res.json({ token, user: existing });
-    }
-
-    if (existing.emailVerified !== false) {
-      return res.status(400).json({ error: 'An account with this email already exists. Please sign in instead.' });
-    }
-
-    // Account exists but is unverified: refresh details and re-dispatch verification code
-    existing.name = String(name).trim();
-    db.passwords[existing.id] = hashPassword(password);
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    emailVerificationCodes.set(cleanEmail, { code, expiresAt: Date.now() + 15 * 60 * 1000 });
-    recordAuthAudit(existing.id, cleanEmail, 'email_verification_sent', `Verification code sent to ${cleanEmail}`, req);
-    saveDb();
-
-    return res.json({
-      requiresVerification: true,
-      email: cleanEmail,
-      message: `A 6-digit verification code has been dispatched to ${cleanEmail}. Please enter the code to activate your account.`,
-    });
-  }
-
-  // Create new unverified user
-  const code = Math.floor(100000 + Math.random() * 900000).toString();
-  emailVerificationCodes.set(cleanEmail, { code, expiresAt: Date.now() + 15 * 60 * 1000 });
-
-  const newUser: UserProfile = {
-    id: isOwnerEmail ? 'usr_superadmin' : `usr_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-    name: String(name).trim(),
-    email: cleanEmail,
-    role: isOwnerEmail ? 'super_admin' : 'user',
-    plan: isOwnerEmail ? 'business' : 'free',
-    status: isOwnerEmail ? 'active' : 'pending',
-    twoFactorEnabled: false,
-    emailVerified: isOwnerEmail ? true : false,
-    avatarUrl: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(name)}`,
-    createdAt: new Date().toISOString(),
-    lastLogin: new Date().toISOString(),
-  };
-
-  db.users.push(newUser);
-  db.passwords[newUser.id] = hashPassword(password);
-
-  if (isOwnerEmail) {
-    const token = issueSession(res, newUser.id, req);
-    saveDb();
-    return res.json({ token, user: newUser });
-  }
-
-  recordAuthAudit(newUser.id, cleanEmail, 'email_verification_sent', `Verification code sent to ${cleanEmail}`, req);
-  saveDb();
-
-  return res.json({
-    requiresVerification: true,
-    email: cleanEmail,
-    message: `A 6-digit verification code has been dispatched to ${cleanEmail}. Please enter the code to activate your account.`,
-  });
-});
-
-app.post('/api/auth/verify-email', async (req: Request, res: Response) => {
-  const { email, code, supabaseVerified, supabaseToken } = req.body || {};
-  if (!email || !code) {
-    return res.status(400).json({ error: 'Email address and 6-digit verification code are required.' });
-  }
-
-  const cleanEmail = String(email).trim().toLowerCase();
-  const cleanCode = String(code).trim();
-
-  // 1. Check local verification code
-  const record = emailVerificationCodes.get(cleanEmail);
-  const isLocalValid = record && record.code === cleanCode && Date.now() <= record.expiresAt;
-
-  // 2. Check Supabase OTP verification (either verified on client or verify via supabaseServer)
-  let isSupabaseValid = !!supabaseVerified;
-  if (!isLocalValid && !isSupabaseValid) {
-    try {
-      const { data, error } = await supabaseServer.auth.verifyOtp({
-        email: cleanEmail,
-        token: cleanCode,
-        type: 'signup',
-      });
-      if (!error && data?.user) {
-        isSupabaseValid = true;
-      } else {
-        const retry = await supabaseServer.auth.verifyOtp({
-          email: cleanEmail,
-          token: cleanCode,
-          type: 'email',
-        });
-        if (!retry.error && retry.data?.user) {
-          isSupabaseValid = true;
-        }
-      }
-    } catch (e) {
-      console.warn('Supabase server verifyOtp notice:', e);
-    }
-  }
-
-  if (!isLocalValid && !isSupabaseValid) {
-    if (record && Date.now() > record.expiresAt) {
-      emailVerificationCodes.delete(cleanEmail);
-      return res.status(400).json({ error: 'Verification code has expired. Please request a new code.' });
-    }
-    return res.status(400).json({ error: 'Invalid verification code. Please enter the 6-digit code from your email.' });
-  }
-
-  let user = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
-  if (!user) {
-    // If user registered through Supabase Auth
-    user = {
-      id: `usr_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-      name: cleanEmail.split('@')[0],
-      email: cleanEmail,
-      role: 'user',
-      plan: 'free',
-      status: 'active',
-      twoFactorEnabled: false,
-      emailVerified: true,
-      avatarUrl: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(cleanEmail)}`,
-      createdAt: new Date().toISOString(),
-      lastLogin: new Date().toISOString(),
-    };
-    db.users.push(user);
-  } else {
-    user.emailVerified = true;
-    user.status = 'active';
-    user.lastLogin = new Date().toISOString();
-  }
-
-  emailVerificationCodes.delete(cleanEmail);
-
-  const token = issueSession(res, user.id, req);
-  if (supabaseToken) {
-    activeSessions.set(supabaseToken, user.id);
-  }
-
-  recordAuthAudit(user.id, user.email, 'email_verified', `User email verified successfully with 6-digit code for ${user.email}`, req);
-  saveDb();
-
-  return res.json({
-    ok: true,
-    token,
-    user,
-    message: 'Email successfully verified! Your account is now active.',
-  });
-});
-
-app.post('/api/auth/resend-verification', (req: Request, res: Response) => {
-  const { email } = req.body || {};
-  if (!email) {
-    return res.status(400).json({ error: 'Email address is required.' });
-  }
-
-  const cleanEmail = String(email).trim().toLowerCase();
-  const user = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
-  if (!user) {
-    return res.status(404).json({ error: 'No account registered with this email address.' });
-  }
-
-  if (user.emailVerified) {
-    return res.status(400).json({ error: 'This email is already verified. You can sign in directly.' });
-  }
-
-  const code = Math.floor(100000 + Math.random() * 900000).toString();
-  emailVerificationCodes.set(cleanEmail, { code, expiresAt: Date.now() + 15 * 60 * 1000 });
-
-  recordAuthAudit(user.id, cleanEmail, 'email_verification_resent', `New verification code sent to ${cleanEmail}`, req);
-
-  return res.json({
-    ok: true,
-    message: `A new 6-digit verification code has been dispatched to ${cleanEmail}.`,
-  });
-});
-
-// Check status of OAuth providers in Supabase
-app.get(['/api/auth/provider-status', '/api/auth/provider-status/'], async (req: Request, res: Response) => {
-  const provider = (req.query.provider as string) || 'google';
-  try {
-    const checkRes = await fetch(`${SUPABASE_URL}/auth/v1/authorize?provider=${encodeURIComponent(provider)}`, {
-      redirect: 'manual',
-    });
-    const text = await checkRes.text();
-    let isEnabled = checkRes.status === 302 || checkRes.status === 301 || checkRes.status === 200;
-    let rawJson: any = null;
-    try {
-      rawJson = JSON.parse(text);
-    } catch {
-      // not JSON
-    }
-
-    if (checkRes.status === 400 && (text.includes('provider is not enabled') || rawJson?.msg?.includes('not enabled'))) {
-      isEnabled = false;
-    }
-
-    return res.json({
-      provider,
-      enabled: isEnabled,
-      projectId: SUPABASE_PROJECT_ID,
-      dashboardUrl: `https://supabase.com/dashboard/project/${SUPABASE_PROJECT_ID}/auth/providers`,
-      message: isEnabled
-        ? 'Provider is enabled in Supabase'
-        : 'Google OAuth provider is not yet enabled in your Supabase dashboard.',
-    });
-  } catch (err: any) {
-    return res.json({
-      provider,
-      enabled: false,
-      projectId: SUPABASE_PROJECT_ID,
-      dashboardUrl: `https://supabase.com/dashboard/project/${SUPABASE_PROJECT_ID}/auth/providers`,
-      message: err.message,
-    });
-  }
-});
-
-app.post(['/api/auth/login', '/api/auth/login/'], async (req: Request, res: Response) => {
-  const { email, password, supabaseToken } = req.body || {};
-  if (!email || !password) {
-    return res.status(400).json({ error: 'Email and password are required.' });
-  }
-
-  const identifier = String(email).trim().toLowerCase();
-  let verifiedSupabaseEmail: string | null = null;
-  let verifiedSupabaseMeta: any = null;
-  if (supabaseToken && typeof supabaseToken === 'string') {
-    try {
-      const { data: sbData, error: sbErr } = await supabaseServer.auth.getUser(supabaseToken);
-      if (!sbErr && sbData?.user?.email) {
-        verifiedSupabaseEmail = sbData.user.email.toLowerCase();
-        verifiedSupabaseMeta = sbData.user.user_metadata || {};
-      }
-    } catch {
-      // ignore invalid supabaseToken
-    }
-  }
-
-  // Always prioritize exact email match first so display-name collisions never pick the wrong account
-  let user = db.users.find((u) => u.email.toLowerCase() === identifier);
-  if (!user && verifiedSupabaseEmail) {
-    user = db.users.find((u) => u.email.toLowerCase() === verifiedSupabaseEmail);
-  }
-  if (!user) {
-    const nameMatches = db.users.filter(
-      (u) =>
-        u.name.toLowerCase() === identifier ||
-        u.name.toLowerCase().replace(/\s+/g, '') === identifier
-    );
-    if (nameMatches.length === 1) {
-      user = nameMatches[0];
-    } else if (nameMatches.length > 1) {
-      user =
-        nameMatches.find(
-          (u) =>
-            (verifiedSupabaseEmail && u.email.toLowerCase() === verifiedSupabaseEmail) ||
-            verifyPassword(password, db.passwords[u.id])
-        ) || nameMatches[0];
-    }
-  }
-
-  const cleanEmail = user ? user.email.toLowerCase() : (verifiedSupabaseEmail || identifier);
-  const isOwnerEmail = cleanEmail === 'anupkanchi@gmail.com' || cleanEmail === 'ghimiremarshal@gmail.com';
-  const hasVerifiedSupabaseToken = !!verifiedSupabaseEmail && verifiedSupabaseEmail === cleanEmail;
-
-  // Account auto-bootstrap if authenticated via verified Supabase token
-  if (!user && hasVerifiedSupabaseToken) {
-    const sbName =
-      verifiedSupabaseMeta?.full_name ||
-      verifiedSupabaseMeta?.name ||
-      cleanEmail.split('@')[0];
-    user = {
-      id: cleanEmail === 'anupkanchi@gmail.com' ? 'usr_superadmin' : `usr_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-      name: String(sbName),
-      email: cleanEmail,
-      role: cleanEmail === 'anupkanchi@gmail.com' ? 'super_admin' : 'user',
-      plan: cleanEmail === 'anupkanchi@gmail.com' ? 'business' : 'free',
-      status: 'active',
-      twoFactorEnabled: false,
-      emailVerified: true,
-      avatarUrl:
-        verifiedSupabaseMeta?.avatar_url ||
-        verifiedSupabaseMeta?.picture ||
-        `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(String(sbName))}`,
-      createdAt: new Date().toISOString(),
-      lastLogin: new Date().toISOString(),
-    };
-    db.users.push(user);
-    db.passwords[user.id] = hashPassword(password);
-  }
-
-  if (!user) {
-    return res.status(401).json({ error: 'No account found with this email. Please check your spelling or sign up.' });
-  }
-
-  const storedPassword = db.passwords[user.id];
-
-  if (!hasVerifiedSupabaseToken) {
-    if (!storedPassword) {
-      return res.status(401).json({ error: 'This account uses Google Sign-In. Please click "Continue with Google" or reset your password.' });
-    }
-    if (!verifyPassword(password, storedPassword)) {
-      db.securityEvents.unshift({
-        id: `sec_${Date.now()}`,
-        type: 'failed_login',
-        severity: 'medium',
-        details: `Failed authentication attempt for email: ${cleanEmail}`,
-        ipAddress: (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1',
-        timestamp: new Date().toISOString(),
-        resolved: false,
-      });
-      return res.status(401).json({ error: 'Incorrect password. Please try again or reset your password.' });
-    }
-    // Upgrade legacy plaintext password to scrypt hash
-    if (!storedPassword.startsWith('scrypt:')) {
-      db.passwords[user.id] = hashPassword(password);
-    }
-  } else {
-    // Keep backend password hash synchronized with verified Supabase password login
-    db.passwords[user.id] = hashPassword(password);
-  }
-
-  if (user.status === 'suspended' || user.status === 'banned') {
-    return res.status(403).json({ error: 'This account has been suspended by platform administration.' });
-  }
-
-  if (isOwnerEmail || hasVerifiedSupabaseToken) {
-    user.emailVerified = true;
-    if (user.status === 'pending') {
-      user.status = 'active';
-    }
-  }
-
-  if (user.emailVerified === false) {
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    emailVerificationCodes.set(cleanEmail, { code, expiresAt: Date.now() + 15 * 60 * 1000 });
-    return res.status(403).json({
-      error: 'Please verify your email address to activate your account.',
-      requiresVerification: true,
-      email: cleanEmail,
-    });
-  }
-
-  user.lastLogin = new Date().toISOString();
-  const token = issueSession(res, user.id, req);
-  saveDb();
-
-  return res.json({ token, user });
-});
-
-// Supabase / Google OAuth User Sync Endpoint (Verifies Supabase JWT server-side)
-app.post(['/api/auth/supabase-sync', '/api/auth/supabase-sync/'], async (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  const headerToken = authHeader ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
-  const accessToken = (req.body?.accessToken || headerToken || '').toString().trim();
-
-  if (!accessToken) {
-    return res.status(401).json({ error: 'Missing Supabase access token for OAuth verification.' });
-  }
-
-  let sbUser: any = null;
-  try {
-    const { data, error } = await supabaseServer.auth.getUser(accessToken);
-    if (error || !data?.user?.email) {
-      return res.status(401).json({ error: error?.message || 'Invalid or expired Google/Supabase session token.' });
-    }
-    sbUser = data.user;
-  } catch (err: any) {
-    return res.status(401).json({ error: err?.message || 'Unable to verify Google/Supabase authentication token.' });
-  }
-
-  const cleanEmail = String(sbUser.email).trim().toLowerCase();
-  const verifiedName =
-    sbUser.user_metadata?.full_name ||
-    sbUser.user_metadata?.name ||
-    req.body?.name ||
-    cleanEmail.split('@')[0];
-  const verifiedAvatar =
-    sbUser.user_metadata?.avatar_url ||
-    sbUser.user_metadata?.picture ||
-    req.body?.avatarUrl ||
-    undefined;
-
-  let user = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
-
-  if (!user) {
-    const isSuperAdmin = cleanEmail === 'anupkanchi@gmail.com';
-    user = {
-      id: isSuperAdmin ? 'usr_superadmin' : `usr_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-      name: String(verifiedName),
-      email: cleanEmail,
-      role: isSuperAdmin ? 'super_admin' : 'user',
-      plan: isSuperAdmin ? 'business' : 'free',
-      status: 'active',
-      twoFactorEnabled: false,
-      emailVerified: true,
-      avatarUrl: verifiedAvatar || `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(String(verifiedName))}`,
-      createdAt: new Date().toISOString(),
-      lastLogin: new Date().toISOString(),
-    };
-    db.users.push(user);
-    recordAuthAudit(user.id, cleanEmail, 'google_account_created', `Account created via Google Sign-In (${cleanEmail})`, req);
-  } else {
-    if (user.status === 'suspended' || user.status === 'banned') {
-      return res.status(403).json({ error: 'This account has been suspended by platform administration.' });
-    }
-    user.lastLogin = new Date().toISOString();
-    user.emailVerified = true;
-    user.status = 'active';
-    if (verifiedName && (!user.name || user.name === user.email.split('@')[0])) {
-      user.name = String(verifiedName);
-    }
-    if (verifiedAvatar) {
-      user.avatarUrl = verifiedAvatar;
-    }
-    if (cleanEmail === 'anupkanchi@gmail.com') {
-      user.role = 'super_admin';
-    }
-    recordAuthAudit(user.id, cleanEmail, 'google_login', `Signed in via Google (${cleanEmail})`, req);
-  }
-
-  const token = issueSession(res, user.id, req);
-  saveDb();
-
-  return res.json({ token, user });
-});
-
-app.post('/api/auth/forgot-password', (req: Request, res: Response) => {
-  const { email } = req.body || {};
-  if (!email) {
-    return res.status(400).json({ error: 'Please enter your registered account email.' });
-  }
-
-  const cleanEmail = String(email).trim().toLowerCase();
-  const user = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
-
-  if (!user) {
-    return res.status(404).json({
-      error: 'No account found with this email address. Please check your spelling or create an account.',
-    });
-  }
-
-  const code = Math.floor(100000 + Math.random() * 900000).toString();
-  passwordResetCodes.set(cleanEmail, { code, expiresAt: Date.now() + 15 * 60 * 1000 });
-
-  recordAuthAudit(user.id, cleanEmail, 'password_recovery_dispatched', `Password recovery code sent to ${cleanEmail}`, req);
-  db.securityEvents.unshift({
-    id: `sec_${Date.now()}`,
-    type: 'password_reset_request',
-    severity: 'low',
-    details: `Password recovery code dispatched to email: ${cleanEmail}`,
-    ipAddress: (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1',
-    timestamp: new Date().toISOString(),
-    resolved: true,
-  });
-
-  return res.json({
-    ok: true,
-    email: cleanEmail,
-    message: `A 6-digit password recovery code has been sent to ${cleanEmail}. Check your inbox.`,
-  });
-});
-
-app.post('/api/auth/reset-password', (req: Request, res: Response) => {
-  const { email, code, newPassword, confirmNewPassword } = req.body || {};
-  if (!email || !code || !newPassword) {
-    return res.status(400).json({ error: 'Email, recovery code, and new password are required.' });
-  }
-
-  const cleanEmail = String(email).trim().toLowerCase();
-  const cleanCode = String(code).trim();
-
-  if (newPassword !== confirmNewPassword) {
-    return res.status(400).json({ error: 'Passwords do not match. Please verify your new password.' });
-  }
-
-  if (newPassword.length < 6) {
-    return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
-  }
-
-  const record = passwordResetCodes.get(cleanEmail);
-  if (!record) {
-    return res.status(400).json({ error: 'Recovery code not found or has expired. Please request a new recovery email.' });
-  }
-
-  if (Date.now() > record.expiresAt) {
-    passwordResetCodes.delete(cleanEmail);
-    return res.status(400).json({ error: 'Recovery code has expired. Please request a new recovery email.' });
-  }
-
-  if (record.code !== cleanCode) {
-    return res.status(400).json({ error: 'Invalid recovery code. Please check the code sent to your email.' });
-  }
-
-  const user = db.users.find((u) => u.email.toLowerCase() === cleanEmail);
-  if (!user) {
-    return res.status(404).json({ error: 'User account not found.' });
-  }
-
-  db.passwords[user.id] = hashPassword(newPassword);
-  passwordResetCodes.delete(cleanEmail);
-
-  // Mark email as verified if it was unverified
-  user.emailVerified = true;
-  user.status = 'active';
-  user.lastLogin = new Date().toISOString();
-
-  const token = issueSession(res, user.id, req);
-
-  recordAuthAudit(user.id, cleanEmail, 'password_reset_completed', `Password reset completed via recovery email for ${cleanEmail}`, req);
-  db.securityEvents.unshift({
-    id: `sec_${Date.now()}`,
-    type: 'password_reset_success',
-    severity: 'low',
-    details: `Password successfully reset via recovery code for email: ${cleanEmail}`,
-    ipAddress: (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1',
-    timestamp: new Date().toISOString(),
-    resolved: true,
-  });
-  saveDb();
-
-  return res.json({
-    ok: true,
-    token,
-    user,
-    message: 'Your password has been successfully reset. You are now logged in.',
-  });
-});
-
 app.get('/api/auth/me', async (req: Request, res: Response) => {
   const user = await resolveAuthenticatedUser(req);
   if (!user) {
@@ -1611,16 +1043,22 @@ function isSafeExternalUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-    const h = parsed.hostname.toLowerCase();
+    const h = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     if (
       h === 'localhost' ||
       h === '127.0.0.1' ||
+      h.startsWith('127.') ||
       h === '::1' ||
       h === '0.0.0.0' ||
+      h === 'metadata.google.internal' ||
       h.endsWith('.local') ||
+      h.endsWith('.internal') ||
       h.startsWith('10.') ||
       h.startsWith('192.168.') ||
       h.startsWith('169.254.') ||
+      h.startsWith('fe80:') ||
+      h.startsWith('fc') ||
+      h.startsWith('fd') ||
       /^172\.(1[6-9]|2\d|3[0-1])\./.test(h)
     ) {
       return false;
@@ -2160,38 +1598,7 @@ app.get('/api/users/find', async (req: Request, res: Response) => {
     return res.status(400).json({ error: 'Please enter a valid email address.' });
   }
 
-  let matchedUser = db.users.find((u) => u.email.toLowerCase() === rawEmail);
-
-  // Fallback check in Supabase profiles table if not yet cached in local db.users
-  if (!matchedUser) {
-    try {
-      const { data: sbProfile, error: sbErr } = await supabaseServer
-        .from('profiles')
-        .select('id, name, email, status')
-        .ilike('email', rawEmail)
-        .maybeSingle();
-      if (!sbErr && sbProfile?.email) {
-        const status = sbProfile.status || 'active';
-        if (status !== 'suspended' && status !== 'banned') {
-          matchedUser = {
-            id: sbProfile.id || `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            name: sbProfile.name || rawEmail.split('@')[0],
-            email: String(sbProfile.email).trim().toLowerCase(),
-            role: 'user',
-            plan: 'free',
-            status: 'active',
-            twoFactorEnabled: false,
-            emailVerified: true,
-            avatarUrl: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(sbProfile.name || rawEmail)}`,
-            createdAt: new Date().toISOString(),
-            lastLogin: new Date().toISOString(),
-          };
-        }
-      }
-    } catch {
-      // ignore optional Supabase profiles lookup error
-    }
-  }
+  const matchedUser = db.users.find((u) => u.email.toLowerCase() === rawEmail);
 
   if (!matchedUser || matchedUser.status === 'suspended' || matchedUser.status === 'banned') {
     return res.status(404).json({ error: 'No active registered user found with that email address.' });
@@ -2227,37 +1634,7 @@ app.post('/api/projects/:id/transfer', async (req: Request, res: Response) => {
     return res.status(400).json({ error: 'Please provide a valid recipient email address.' });
   }
 
-  let targetUser = db.users.find((u) => u.email.toLowerCase() === rawTargetEmail);
-  if (!targetUser) {
-    try {
-      const { data: sbProfile, error: sbErr } = await supabaseServer
-        .from('profiles')
-        .select('id, name, email, status')
-        .ilike('email', rawTargetEmail)
-        .maybeSingle();
-      if (!sbErr && sbProfile?.email) {
-        const status = sbProfile.status || 'active';
-        if (status !== 'suspended' && status !== 'banned') {
-          targetUser = {
-            id: sbProfile.id || `usr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            name: sbProfile.name || rawTargetEmail.split('@')[0],
-            email: String(sbProfile.email).trim().toLowerCase(),
-            role: 'user',
-            plan: 'free',
-            status: 'active',
-            twoFactorEnabled: false,
-            emailVerified: true,
-            avatarUrl: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(sbProfile.name || rawTargetEmail)}`,
-            createdAt: new Date().toISOString(),
-            lastLogin: new Date().toISOString(),
-          };
-          db.users.push(targetUser);
-        }
-      }
-    } catch {
-      // ignore optional Supabase profiles lookup error
-    }
-  }
+  const targetUser = db.users.find((u) => u.email.toLowerCase() === rawTargetEmail);
 
   if (!targetUser || targetUser.status === 'suspended' || targetUser.status === 'banned') {
     return res.status(404).json({ error: 'No active registered user found with that email address.' });
@@ -3061,6 +2438,7 @@ app.post('/api/share-package', (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Project payload is required.' });
     }
     const sanitized = sanitizePublicProjectPackage(rawProject);
+    const requestedShareId = typeof req.body?.shareId === 'string' ? req.body.shareId.trim() : '';
     const hash = crypto
       .createHash('sha256')
       .update(
@@ -3078,7 +2456,7 @@ app.post('/api/share-package', (req: Request, res: Response) => {
       )
       .digest('hex')
       .slice(0, 14);
-    const shareId = `sh_${hash}`;
+    const shareId = /^[a-zA-Z0-9_-]{4,64}$/.test(requestedShareId) ? requestedShareId : `sh_${hash}`;
 
     if (!shareSnapshots.has(shareId)) {
       shareSnapshots.set(shareId, { ...sanitized, shareId, createdAt: new Date().toISOString() });
@@ -3311,34 +2689,7 @@ app.get('/api/announcements', (req: Request, res: Response) => {
   return res.json({ announcements: active });
 });
 
-// Supabase Connection Status
-app.get('/api/supabase/status', async (req: Request, res: Response) => {
-  try {
-    const { data, error } = await supabaseServer.from('projects').select('id').limit(1);
-    const hasSchemaError = error && (error.code === 'PGRST205' || error.message?.includes('schema cache'));
-    return res.json({
-      connected: !error || hasSchemaError,
-      status: !error ? 'active' : hasSchemaError ? 'connected_schema_pending' : 'error',
-      projectId: SUPABASE_PROJECT_ID,
-      url: SUPABASE_URL,
-      keyType: 'publishable',
-      schemaStatus: !error ? 'tables_ready' : 'run_schema_sql',
-      message: !error
-        ? 'Connected to primary PostgreSQL database.'
-        : hasSchemaError
-        ? 'Connected to database. Tables pending SQL migration.'
-        : error.message,
-    });
-  } catch (err: any) {
-    return res.json({
-      connected: false,
-      status: 'unreachable',
-      projectId: SUPABASE_PROJECT_ID,
-      url: SUPABASE_URL,
-      error: err?.message,
-    });
-  }
-});
+
 
 // Public Platform Settings (safe subset)
 app.get('/api/settings', (req: Request, res: Response) => {

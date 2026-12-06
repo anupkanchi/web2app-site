@@ -1,0 +1,346 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Registered platform user account with role and subscription status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 320 },
+        "role": { "type": "string", "enum": ["user", "moderator", "admin", "super_admin"] },
+        "plan": { "type": "string", "enum": ["free", "pro", "business"] },
+        "status": { "type": "string", "enum": ["active", "suspended", "banned", "pending"] },
+        "avatarUrl": { "type": "string", "maxLength": 2048 },
+        "emailVerified": { "type": "boolean" },
+        "internalNotes": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastLogin": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "email", "role", "plan", "status", "emailVerified", "createdAt", "lastLogin"]
+    },
+    "UserDirectoryEntry": {
+      "title": "UserDirectoryEntry",
+      "description": "Non-PII SHA-256 email hash directory entry enabling verified ownership transfers.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "avatarUrl": { "type": "string", "maxLength": 2048 },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "active", "updatedAt"]
+    },
+    "AdminMember": {
+      "title": "AdminMember",
+      "description": "Authoritative RBAC grant record for platform administrators and moderators.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 320 },
+        "role": { "type": "string", "enum": ["moderator", "admin", "super_admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "AppProject": {
+      "title": "AppProject",
+      "description": "User-created web-to-mobile app configuration and cropped icon asset.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 320 },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "websiteUrl": { "type": "string", "maxLength": 2048 },
+        "shortDescription": { "type": "string", "maxLength": 2000 },
+        "developerName": { "type": "string", "maxLength": 120 },
+        "targetPlatform": { "type": "string", "enum": ["android", "ios", "both"] },
+        "iconUrl": { "type": "string", "maxLength": 750000 },
+        "splashScreen": { "type": "object" },
+        "androidConfig": { "type": "object" },
+        "iosConfig": { "type": "object" },
+        "permissions": { "type": "object" },
+        "webViewEngine": { "type": "object" },
+        "status": { "type": "string", "enum": ["draft", "ready", "building", "build_successful", "build_failed"] },
+        "reviewStatus": { "type": "string", "enum": ["draft", "pending_review", "changes_required", "approved", "rejected", "suspended", "disabled", "deleted"] },
+        "lastBuildId": { "type": "string", "maxLength": 128 },
+        "automatedCheck": { "type": "object" },
+        "internalNotes": { "type": "array" },
+        "rejectionReason": { "type": "string", "maxLength": 1000 },
+        "rejectionCategory": { "type": "string", "maxLength": 120 },
+        "changesRequestedNote": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastModified": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "userEmail",
+        "appName",
+        "websiteUrl",
+        "shortDescription",
+        "developerName",
+        "targetPlatform",
+        "iconUrl",
+        "splashScreen",
+        "androidConfig",
+        "iosConfig",
+        "permissions",
+        "webViewEngine",
+        "status",
+        "reviewStatus",
+        "createdAt",
+        "lastModified"
+      ]
+    },
+    "BuildJob": {
+      "title": "BuildJob",
+      "description": "Mobile compilation job record and generated build artifacts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 320 },
+        "platform": { "type": "string", "enum": ["android", "ios", "both"] },
+        "format": { "type": "string", "enum": ["apk", "aab", "both", "ios_project", "ipa"] },
+        "version": { "type": "string", "maxLength": 40 },
+        "status": {
+          "type": "string",
+          "enum": ["queued", "preparing", "downloading_config", "preparing_assets", "generating_native", "installing_deps", "compiling", "signing", "finalizing", "completed", "failed"]
+        },
+        "progress": { "type": "number" },
+        "currentStepText": { "type": "string", "maxLength": 300 },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "completedAt": { "type": "string", "format": "date-time" },
+        "durationSeconds": { "type": "number" },
+        "errorReason": { "type": "string", "maxLength": 1000 },
+        "logs": { "type": "array" },
+        "artifacts": { "type": "array" }
+      },
+      "required": ["id", "projectId", "appName", "userId", "userEmail", "platform", "format", "version", "status", "progress", "currentStepText", "startedAt", "logs", "artifacts"]
+    },
+    "ShareSnapshot": {
+      "title": "ShareSnapshot",
+      "description": "Non-PII QR download snapshot enabling direct Android/iOS package downloads on any device without sign-in.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "appName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "websiteUrl": { "type": "string", "maxLength": 2048 },
+        "shortDescription": { "type": "string", "maxLength": 2000 },
+        "developerName": { "type": "string", "maxLength": 120 },
+        "targetPlatform": { "type": "string", "enum": ["android", "ios", "both"] },
+        "iconUrl": { "type": "string", "maxLength": 750000 },
+        "splashScreen": { "type": "object" },
+        "androidConfig": { "type": "object" },
+        "iosConfig": { "type": "object" },
+        "permissions": { "type": "object" },
+        "webViewEngine": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "projectId", "appName", "websiteUrl", "shortDescription", "developerName", "targetPlatform", "iconUrl", "splashScreen", "androidConfig", "iosConfig", "permissions", "webViewEngine", "createdAt"]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "User account notification feed item.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 2000 },
+        "type": { "type": "string", "enum": ["info", "success", "warning", "error"] },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "title", "message", "type", "read", "createdAt"]
+    },
+    "UserWarning": {
+      "title": "UserWarning",
+      "description": "Admin-issued policy warning popup delivered to a user account.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "maxLength": 320 },
+        "appId": { "type": "string", "maxLength": 128 },
+        "appName": { "type": "string", "maxLength": 120 },
+        "severity": { "type": "string", "enum": ["warning", "critical"] },
+        "title": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 2000 },
+        "issuedByAdminId": { "type": "string", "maxLength": 128 },
+        "issuedByAdminEmail": { "type": "string", "maxLength": 320 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "acknowledgedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userEmail", "severity", "title", "message", "issuedByAdminId", "issuedByAdminEmail", "createdAt"]
+    },
+    "ReportItem": {
+      "title": "ReportItem",
+      "description": "Abuse or policy violation report submitted against an app.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appId": { "type": "string", "maxLength": 128 },
+        "appName": { "type": "string", "maxLength": 120 },
+        "reportedUserId": { "type": "string", "maxLength": 128 },
+        "reportedUserEmail": { "type": "string", "maxLength": 320 },
+        "reporterUserId": { "type": "string", "maxLength": 128 },
+        "reporterEmail": { "type": "string", "maxLength": 320 },
+        "reason": { "type": "string", "maxLength": 300 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open", "investigating", "action_required", "resolved", "dismissed"] },
+        "resolutionNote": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "appId", "appName", "reportedUserId", "reportedUserEmail", "reporterUserId", "reporterEmail", "reason", "description", "status", "createdAt"]
+    },
+    "AppAppeal": {
+      "title": "AppAppeal",
+      "description": "Developer appeal submitted for a restricted application.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appId": { "type": "string", "maxLength": 128 },
+        "appName": { "type": "string", "maxLength": 120 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 320 },
+        "reason": { "type": "string", "maxLength": 300 },
+        "additionalInfo": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminResponse": { "type": "string", "maxLength": 2000 },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "resolvedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "appId", "appName", "userId", "userEmail", "reason", "additionalInfo", "status", "submittedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Platform-wide notice banner managed by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 200 },
+        "message": { "type": "string", "maxLength": 2000 },
+        "type": { "type": "string", "enum": ["info", "maintenance", "warning", "update"] },
+        "isActive": { "type": "boolean" },
+        "startDate": { "type": "string", "maxLength": 64 },
+        "endDate": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "message", "type", "isActive", "createdAt"]
+    },
+    "PlatformConfigDoc": {
+      "title": "PlatformConfigDoc",
+      "description": "Platform governance settings and CMS content documents.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64 },
+        "data": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "data", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Administrative audit trail entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "adminId": { "type": "string", "maxLength": 128 },
+        "adminEmail": { "type": "string", "maxLength": 320 },
+        "action": { "type": "string", "maxLength": 120 },
+        "targetType": { "type": "string", "enum": ["user", "app", "report", "build", "content", "settings", "admin", "appeal"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetName": { "type": "string", "maxLength": 320 },
+        "reason": { "type": "string", "maxLength": 1000 },
+        "previousStatus": { "type": "string", "maxLength": 120 },
+        "newStatus": { "type": "string", "maxLength": 120 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "ipAddress": { "type": "string", "maxLength": 128 },
+        "userAgent": { "type": "string", "maxLength": 512 }
+      },
+      "required": ["id", "adminId", "adminEmail", "action", "targetType", "targetId", "targetName", "timestamp"]
+    },
+    "SecurityEvent": {
+      "title": "SecurityEvent",
+      "description": "Platform security monitoring event.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "maxLength": 120 },
+        "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "target": { "type": "string", "maxLength": 320 },
+        "details": { "type": "string", "maxLength": 1000 },
+        "ipAddress": { "type": "string", "maxLength": 128 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "resolved": { "type": "boolean" }
+      },
+      "required": ["id", "type", "severity", "details", "ipAddress", "timestamp", "resolved"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User account profiles isolated to owner and platform administrators."
+    },
+    "/userDirectory/{emailHash}": {
+      "schema": { "$ref": "#/entities/UserDirectoryEntry" },
+      "description": "Non-PII hashed recipient lookup documents for project ownership transfer."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminMember" },
+      "description": "Admin role grants managed exclusively by Super Admin."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/AppProject" },
+      "description": "Cross-device cloud app projects owned by authenticated users."
+    },
+    "/builds/{buildId}": {
+      "schema": { "$ref": "#/entities/BuildJob" },
+      "description": "Compilation job history and artifact metadata linked to projects."
+    },
+    "/shareSnapshots/{shareId}": {
+      "schema": { "$ref": "#/entities/ShareSnapshot" },
+      "description": "Non-PII QR download snapshots allowing unauthenticated device installation."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "User notification feed items."
+    },
+    "/userWarnings/{warningId}": {
+      "schema": { "$ref": "#/entities/UserWarning" },
+      "description": "Admin-dispatched warning popups delivered to user accounts across devices."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ReportItem" },
+      "description": "Compliance and abuse reports."
+    },
+    "/appeals/{appealId}": {
+      "schema": { "$ref": "#/entities/AppAppeal" },
+      "description": "Developer appeals for moderation review."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Public platform announcement banners managed by admins."
+    },
+    "/platformConfig/{docId}": {
+      "schema": { "$ref": "#/entities/PlatformConfigDoc" },
+      "description": "Public platform settings and CMS content documents managed by admins."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Admin-only audit trail."
+    },
+    "/securityEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/SecurityEvent" },
+      "description": "Admin-only security events."
+    }
+  }
+}

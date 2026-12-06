@@ -445,6 +445,7 @@
         "createdAt": "2026-11-04T08:56:00.806Z"
       }
     ],
+    "userWarnings": [],
     "reports": [],
     "appeals": [],
     "auditLogs": [
@@ -691,56 +692,56 @@
         "name": "Authentication Service & JWT",
         "status": "operational",
         "latencyMs": 14,
-        "lastChecked": "2026-12-04T08:56:00.806Z"
+        "lastChecked": "2026-12-06T09:22:01.937Z"
       },
       {
         "id": "srv_db",
         "name": "Primary Database & Storage",
         "status": "operational",
         "latencyMs": 2,
-        "lastChecked": "2026-12-04T08:56:00.806Z"
+        "lastChecked": "2026-12-06T09:22:01.937Z"
       },
       {
-        "id": "srv_supabase",
-        "name": "Supabase PostgreSQL (gkmhmuaoztrnqgjjtzsj)",
+        "id": "srv_firestore",
+        "name": "Cloud Firestore Database",
         "status": "operational",
-        "latencyMs": 35,
-        "lastChecked": "2026-12-04T08:56:00.806Z"
+        "latencyMs": 32,
+        "lastChecked": "2026-12-06T09:22:01.937Z"
       },
       {
         "id": "srv_storage",
         "name": "Artifact Storage & CDN",
         "status": "operational",
         "latencyMs": 38,
-        "lastChecked": "2026-12-04T08:56:00.806Z"
+        "lastChecked": "2026-12-06T09:22:01.937Z"
       },
       {
         "id": "srv_build_mgr",
         "name": "Build Job Queue Manager",
         "status": "operational",
         "latencyMs": 22,
-        "lastChecked": "2026-12-04T08:56:00.806Z"
+        "lastChecked": "2026-12-06T09:22:01.937Z"
       },
       {
         "id": "srv_android",
         "name": "Android Build Worker Cluster",
         "status": "operational",
         "latencyMs": 65,
-        "lastChecked": "2026-12-04T08:56:00.806Z"
+        "lastChecked": "2026-12-06T09:22:01.937Z"
       },
       {
         "id": "srv_ios",
         "name": "iOS Xcode Scaffolding Service",
         "status": "operational",
         "latencyMs": 78,
-        "lastChecked": "2026-12-04T08:56:00.806Z"
+        "lastChecked": "2026-12-06T09:22:01.937Z"
       },
       {
         "id": "srv_notif",
         "name": "In-App Notification Dispatcher",
         "status": "operational",
         "latencyMs": 12,
-        "lastChecked": "2026-12-04T08:56:00.806Z"
+        "lastChecked": "2026-12-06T09:22:01.937Z"
       }
     ]
   },
@@ -880,6 +881,32 @@
     [
       "w2a.eyJ1aWQiOiJ1c3JfYWRtaW4iLCJpYXQiOjE3OTYzNzQ1OTUxMTUsIm5vbmNlIjoiZmIwNDUzMGQxYjE2ZDZhMCJ9.xwfscgpYJkVQ1l_araJscpPwcA7s0aPb_IV4UGHdJDc",
       "usr_admin"
+    ]
+  ],
+  "revokedSessions": [],
+  "shareSnapshots": [
+    [
+      "sh_smoke_test_01",
+      {
+        "id": "p1",
+        "appName": "SmokeApp",
+        "websiteUrl": "https://example.com",
+        "developerName": "web2app.site",
+        "targetPlatform": "both",
+        "iconUrl": "",
+        "iconRoundUrl": "",
+        "splashScreen": {
+          "bgColor": "#4F46E5",
+          "durationSeconds": 2,
+          "mode": "dark"
+        },
+        "androidConfig": {},
+        "iosConfig": {},
+        "permissions": {},
+        "webViewEngine": {},
+        "shareId": "sh_smoke_test_01",
+        "createdAt": "2026-12-06T09:22:18.738Z"
+      }
     ]
   ]
 }

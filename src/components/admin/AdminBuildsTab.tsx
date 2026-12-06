@@ -174,7 +174,7 @@ export const AdminBuildsTab: React.FC<AdminBuildsTabProps> = ({ builds, onRefres
 
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
-                        {b.status === 'building' && (
+                        {b.status !== 'completed' && b.status !== 'failed' && b.status !== 'queued' && (
                           <RefreshCw className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
                         )}
                         {b.status === 'completed' && (
@@ -187,11 +187,11 @@ export const AdminBuildsTab: React.FC<AdminBuildsTabProps> = ({ builds, onRefres
                           className={`text-[10px] font-bold uppercase tracking-wider ${
                             b.status === 'completed'
                               ? 'text-emerald-400'
-                              : b.status === 'building'
-                              ? 'text-amber-400'
+                              : b.status === 'failed'
+                              ? 'text-rose-400'
                               : b.status === 'queued'
                               ? 'text-sky-400'
-                              : 'text-rose-400'
+                              : 'text-amber-400'
                           }`}
                         >
                           {b.status} ({b.progress}%)
@@ -221,7 +221,7 @@ export const AdminBuildsTab: React.FC<AdminBuildsTabProps> = ({ builds, onRefres
                           <Terminal className="w-3.5 h-3.5" />
                         </button>
 
-                        {b.status === 'building' || b.status === 'queued' ? (
+                        {b.status !== 'completed' && b.status !== 'failed' ? (
                           <button
                             onClick={() => handleCancel(b.id)}
                             disabled={cancelling}

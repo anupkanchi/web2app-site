@@ -18,7 +18,7 @@ import {
 import { api } from '../lib/api';
 import { UserProfile } from '../types';
 
-export type AuthMode = 'login' | 'register' | 'verify_email' | 'forgot' | 'reset_password' | 'admin';
+export type AuthMode = 'login' | 'register' | 'verify_email' | 'forgot' | 'admin';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -44,8 +44,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [verificationCode, setVerificationCode] = useState('');
-  const [recoveryCode, setRecoveryCode] = useState('');
 
   // Password visibility
   const [showPassword, setShowPassword] = useState(false);
@@ -54,16 +52,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   // Resend cooldown timer
   const [cooldown, setCooldown] = useState(0);
 
-  // Provider status warning
-  const [providerWarning, setProviderWarning] = useState<{
-    enabled: boolean;
-    message?: string;
-    dashboardUrl?: string;
-  } | null>(null);
-
   useEffect(() => {
     if (isOpen) {
-      const validModes: AuthMode[] = ['login', 'register', 'verify_email', 'forgot', 'reset_password', 'admin'];
+      const validModes: AuthMode[] = ['login', 'register', 'verify_email', 'forgot', 'admin'];
       if (initialMode && validModes.includes(initialMode as AuthMode)) {
         setMode(initialMode as AuthMode);
       } else {
@@ -71,7 +62,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       }
       setError(null);
       setSuccessMsg(null);
-      setProviderWarning(null);
       setGoogleLoading(false);
       setLoading(false);
     }
@@ -93,7 +83,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setLoading(false);
   };
 
-  // Google OAuth via Supabase Popup
+  // Google OAuth via Firebase Authentication Popup
   const handleGoogleLogin = async () => {
     resetFormState();
     setGoogleLoading(true);
@@ -104,25 +94,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         onClose();
       }
     } catch (err: any) {
-      if (err.isProviderDisabled) {
-        setProviderWarning({
-          enabled: false,
-          message: err.message,
-          dashboardUrl: err.dashboardUrl,
-        });
-      } else {
-        setError(err.message || 'Google sign-in could not be completed. Please try again.');
-      }
+      setError(err?.message || 'Google sign-in could not be completed. Please try again.');
     } finally {
       setGoogleLoading(false);
     }
   };
 
-  // Login with Username or Email and Password
+  // Login with Email and Password
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.trim()) {
-      setError('Please enter your username or email address.');
+      setError('Please enter your email address.');
       return;
     }
     if (!password) {
@@ -139,11 +121,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         onClose();
       }
     } catch (err: any) {
-      if (err.requiresVerification) {
+      if (err?.requiresVerification) {
         setMode('verify_email');
-        setError('Please verify your email address to activate your account.');
+        setCooldown(60);
+        setSuccessMsg(`A verification link has been sent to ${email.trim()}.`);
       } else {
-        setError(err.message || 'Login failed. Please check your credentials.');
+        setError(err?.message || 'Login failed. Please check your credentials.');
       }
     } finally {
       setLoading(false);
@@ -179,60 +162,59 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       const res = await api.register(name.trim(), email.trim(), password, confirmPassword);
       if (res.requiresVerification) {
-        // Verification code sent to email - do not show code or notification banner on website
         setMode('verify_email');
         setCooldown(60);
+        setSuccessMsg(
+          res.message ||
+            `A verification link has been sent to ${email.trim()}. Please open your inbox and verify your email.`
+        );
       } else if (res.user) {
         onSuccess(res.user);
         onClose();
       }
     } catch (err: any) {
-      setError(err.message || 'Registration failed. Please try again.');
+      setError(err?.message || 'Registration failed. Please try again.');
     } finally {
       setLoading(false);
     }
   };
 
-  // Email Verification Code Submission
-  const handleVerifyEmail = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!verificationCode.trim()) {
-      setError('Please enter the 6-digit verification code.');
-      return;
-    }
-
+  // Check Email Verification Link Status
+  const handleCheckVerification = async () => {
     resetFormState();
     setLoading(true);
     try {
-      const res = await api.verifyEmail(email.trim(), verificationCode.trim());
+      const res = await api.refreshVerificationStatus();
       if (res.user) {
-        setSuccessMsg('Email verified successfully! You are now logged in.');
+        setSuccessMsg('Email verified successfully! Signing you in...');
         setTimeout(() => {
           onSuccess(res.user);
           onClose();
-        }, 800);
+        }, 600);
       }
     } catch (err: any) {
-      setError(err.message || 'Verification failed. Please check your code or resend.');
+      setError(
+        err?.message || 'Your email is not verified yet. Please click the verification link in your inbox first.'
+      );
     } finally {
       setLoading(false);
     }
   };
 
-  // Resend Verification Email
+  // Resend Verification Email Link
   const handleResendVerification = async () => {
     if (cooldown > 0) return;
     resetFormState();
     try {
-      await api.resendVerification(email.trim());
-      setSuccessMsg(`A new verification email has been dispatched to ${email.trim()}.`);
+      const res = await api.resendVerification();
+      setSuccessMsg(res.message || `A new verification link has been sent to ${email.trim() || 'your email'}.`);
       setCooldown(60);
     } catch (err: any) {
-      setError(err.message || 'Failed to resend verification email.');
+      setError(err?.message || 'Failed to resend verification email.');
     }
   };
 
-  // Forgot Password / Recovery Email Request
+  // Forgot Password / Recovery Email Link
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!email.trim()) {
@@ -244,49 +226,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setLoading(true);
     try {
       const res = await api.forgotPassword(email.trim());
-      setSuccessMsg(res.message || `Password recovery instructions sent to ${email.trim()}.`);
-      setMode('reset_password');
+      setSuccessMsg(
+        res.message ||
+          `A password reset link has been sent to ${email.trim()}. Check your inbox to set a new password.`
+      );
       setCooldown(60);
     } catch (err: any) {
-      setError(err.message || 'Failed to send recovery email. Please check your email address.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Set New Password with Recovery Code
-  const handleResetPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!recoveryCode.trim()) {
-      setError('Please enter the 6-digit recovery code from your email.');
-      return;
-    }
-    if (!password) {
-      setError('Please enter a new password.');
-      return;
-    }
-    if (password.length < 6) {
-      setError('New password must be at least 6 characters long.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      setError('Passwords do not match. Please verify your new password.');
-      return;
-    }
-
-    resetFormState();
-    setLoading(true);
-    try {
-      const res = await api.resetPassword(email.trim(), recoveryCode.trim(), password, confirmPassword);
-      if (res.user) {
-        setSuccessMsg('Your password has been successfully reset. Logging you in...');
-        setTimeout(() => {
-          onSuccess(res.user);
-          onClose();
-        }, 800);
-      }
-    } catch (err: any) {
-      setError(err.message || 'Password reset failed. Please check your recovery code.');
+      setError(err?.message || 'Failed to send password reset email. Please check your email address.');
     } finally {
       setLoading(false);
     }
@@ -321,7 +267,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 Sign in to your account
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Sign in with Google or enter your username/email and password.
+                Sign in with Google or enter your email address and password.
               </p>
             </div>
           )}
@@ -332,7 +278,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 Create your account
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Get started free. We'll send an email verification to activate your account.
+                Get started free. Sync your apps across any device.
               </p>
             </div>
           )}
@@ -344,7 +290,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 Verify your email
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Enter the 6-digit confirmation code dispatched to your email.
+                Open the verification link sent to your inbox, then tap Continue below.
               </p>
             </div>
           )}
@@ -356,19 +302,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 Reset your password
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                We'll email you a 6-digit security code to recover your account.
-              </p>
-            </div>
-          )}
-
-          {mode === 'reset_password' && (
-            <div>
-              <h2 className="text-xl font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
-                <KeyRound className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
-                Set new password
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Enter your recovery code and choose a new password.
+                We'll email you a secure link to choose a new password.
               </p>
             </div>
           )}
@@ -438,22 +372,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </div>
           )}
 
-          {/* Provider Notice */}
-          {providerWarning && (
-            <div className="p-3.5 rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/40 text-xs">
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                <div className="space-y-1 flex-1">
-                  <p className="font-semibold text-amber-900 dark:text-amber-200">
-                    Google Sign-In Unavailable
-                  </p>
-                  <p className="text-amber-800 dark:text-amber-300/90 text-[11px] leading-relaxed">
-                    Google OAuth sign-in is currently unavailable. Please sign in or create an account with your email and password below.
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
+
 
           {/* Google Continue Button (Available for Login & Register) */}
           {(mode === 'login' || mode === 'register') && (
@@ -507,19 +426,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   htmlFor="login-identifier-input"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
                 >
-                  Username or Email Address
+                  Email Address
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                    <User className="w-4 h-4" />
+                    <Mail className="w-4 h-4" />
                   </div>
                   <input
                     id="login-identifier-input"
-                    type="text"
+                    type="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="name@example.com or username"
+                    placeholder="name@example.com"
                     className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all"
                   />
                 </div>
@@ -697,7 +616,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
 
               <div className="text-[11px] text-slate-500 dark:text-slate-400 pt-1 leading-relaxed">
-                By creating an account, a 6-digit verification code will be sent to your email. No link required to finish signing up.
+                We will send a verification link to your email address to activate cloud sync across all of your devices.
               </div>
 
               <button
@@ -711,59 +630,41 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 ) : (
                   <Send className="w-4 h-4" />
                 )}
-                <span>Create Account &amp; Send Verification Code</span>
+                <span>Create Account &amp; Send Verification Link</span>
               </button>
             </form>
           )}
 
-          {/* 3. EMAIL VERIFICATION FORM */}
+          {/* 3. EMAIL VERIFICATION LINK CONFIRMATION */}
           {mode === 'verify_email' && (
-            <form onSubmit={handleVerifyEmail} className="space-y-4">
+            <div className="space-y-4">
               <div className="p-3.5 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-900/60 text-xs text-indigo-900 dark:text-indigo-200">
                 <p className="font-semibold flex items-center gap-1.5">
                   <Mail className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                  <span>Check your email for your 6-digit code:</span>
+                  <span>Check your inbox (and spam folder):</span>
                 </p>
                 <p className="mt-1 text-indigo-700 dark:text-indigo-300 text-[11px] leading-relaxed">
-                  A verification code has been dispatched to{' '}
+                  A verification link has been sent to{' '}
                   <span className="font-bold underline">{email || 'your registered email'}</span>.
                 </p>
                 <p className="mt-1.5 text-[11px] text-slate-600 dark:text-slate-400 font-medium">
-                  You do not need to click any link — simply enter the 6-digit verification code below to finish signing up.
+                  Click the link in that email, then tap the button below to continue into your cloud workspace.
                 </p>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="email-verification-code-input"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  6-Digit Verification Code
-                </label>
-                <input
-                  id="email-verification-code-input"
-                  type="text"
-                  required
-                  maxLength={6}
-                  value={verificationCode}
-                  onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, ''))}
-                  placeholder="123456"
-                  className="w-full text-center tracking-[0.5em] text-lg font-mono font-bold py-3 rounded-xl border-2 border-indigo-300 dark:border-indigo-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all"
-                />
               </div>
 
               <button
                 id="submit-verify-email-btn"
-                type="submit"
+                type="button"
                 disabled={loading}
-                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm hover:shadow transition-all flex items-center justify-center gap-2 active:scale-[0.99] disabled:opacity-50"
+                onClick={handleCheckVerification}
+                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm hover:shadow transition-all flex items-center justify-center gap-2 active:scale-[0.99] disabled:opacity-50 cursor-pointer"
               >
                 {loading ? (
                   <span className="inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
                 ) : (
                   <CheckCircle2 className="w-4 h-4" />
                 )}
-                <span>Verify Code &amp; Finish Signing Up</span>
+                <span>I&apos;ve Verified My Email — Continue</span>
               </button>
 
               <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-100 dark:border-slate-800">
@@ -774,7 +675,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   className="text-indigo-600 dark:text-indigo-400 hover:underline font-semibold flex items-center gap-1 disabled:opacity-50"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${cooldown > 0 ? 'animate-spin' : ''}`} />
-                  <span>{cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend verification code'}</span>
+                  <span>{cooldown > 0 ? `Resend in ${cooldown}s` : 'Resend Verification Link'}</span>
                 </button>
 
                 <button
@@ -789,10 +690,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <span>Back to Sign In</span>
                 </button>
               </div>
-            </form>
+            </div>
           )}
 
-          {/* 4. FORGOT PASSWORD / RECOVERY EMAIL REQUEST */}
+          {/* 4. FORGOT PASSWORD / RECOVERY EMAIL LINK */}
           {mode === 'forgot' && (
             <form onSubmit={handleForgotPassword} className="space-y-4">
               <div>
@@ -829,7 +730,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 ) : (
                   <Send className="w-4 h-4" />
                 )}
-                <span>Send Password Recovery Email</span>
+                <span>Send Password Reset Link</span>
               </button>
 
               <div className="text-center pt-2 border-t border-slate-100 dark:border-slate-800">
@@ -848,139 +749,34 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             </form>
           )}
 
-          {/* 5. RESET PASSWORD / NEW PASSWORD FORM */}
-          {mode === 'reset_password' && (
-            <form onSubmit={handleResetPassword} className="space-y-3.5">
-              <div>
-                <label
-                  htmlFor="reset-recovery-code-input"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  6-Digit Recovery Code
-                </label>
-                <input
-                  id="reset-recovery-code-input"
-                  type="text"
-                  required
-                  maxLength={6}
-                  value={recoveryCode}
-                  onChange={(e) => setRecoveryCode(e.target.value.replace(/\D/g, ''))}
-                  placeholder="123456"
-                  className="w-full text-center tracking-[0.4em] font-mono text-base font-bold py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="reset-new-password-input"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  New Password (min. 6 characters)
-                </label>
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                    <Lock className="w-4 h-4" />
-                  </div>
-                  <input
-                    id="reset-new-password-input"
-                    type={showPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Enter new password"
-                    className="w-full pl-9 pr-10 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(!showPassword)}
-                    aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="reset-confirm-password-input"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                >
-                  Confirm New Password
-                </label>
-                <div className="relative">
-                  <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                    <Lock className="w-4 h-4" />
-                  </div>
-                  <input
-                    id="reset-confirm-password-input"
-                    type={showConfirmPassword ? 'text' : 'password'}
-                    required
-                    minLength={6}
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Confirm new password"
-                    className="w-full pl-9 pr-10 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent transition-all"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                    className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                  >
-                    {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-
-              <button
-                id="submit-reset-password-btn"
-                type="submit"
-                disabled={loading}
-                className="w-full min-h-[44px] py-2.5 px-4 rounded-xl text-xs sm:text-sm font-semibold text-white bg-indigo-600 hover:bg-indigo-700 shadow-sm hover:shadow transition-all flex items-center justify-center gap-2 active:scale-[0.99] disabled:opacity-50"
-              >
-                {loading ? (
-                  <span className="inline-block w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                ) : (
-                  <CheckCircle2 className="w-4 h-4" />
-                )}
-                <span>Reset Password &amp; Sign In</span>
-              </button>
-
-              <div className="text-center pt-1 border-t border-slate-100 dark:border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('login');
-                    resetFormState();
-                  }}
-                  className="text-xs text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 inline-flex items-center gap-1"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Back to Sign In</span>
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* 6. ADMINISTRATOR ACCESS */}
+          {/* 5. ADMINISTRATOR ACCESS */}
           {mode === 'admin' && (
             <form onSubmit={handleLogin} className="space-y-3.5">
+              <div className="space-y-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={handleGoogleLogin}
+                  disabled={loading || googleLoading}
+                  className="w-full min-h-[42px] py-2 px-4 rounded-xl text-xs font-semibold text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-800 hover:bg-slate-50 border border-slate-300 dark:border-slate-700 shadow-xs flex items-center justify-center gap-2.5 cursor-pointer"
+                >
+                  <span>Sign in with Admin Google Account</span>
+                </button>
+              </div>
+
               <div>
                 <label
                   htmlFor="admin-email-input"
                   className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
                 >
-                  Admin Username or Email
+                  Admin Email Address
                 </label>
                 <div className="relative">
                   <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                    <User className="w-4 h-4" />
+                    <Mail className="w-4 h-4" />
                   </div>
                   <input
                     id="admin-email-input"
-                    type="text"
+                    type="email"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}

@@ -217,9 +217,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {filteredProjects.map((proj) => {
-            const isReady = proj.status === 'ready';
+            const isReady = proj.status === 'ready' || proj.status === 'build_successful';
             const isBuilding = proj.status === 'building';
-            const isFailed = proj.status === 'failed';
+            const isFailed = proj.status === 'build_failed';
 
             return (
               <div

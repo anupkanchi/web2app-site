@@ -106,7 +106,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
     loadAllAdminData();
     const interval = setInterval(loadAllAdminData, 15000);
     return () => clearInterval(interval);
-  }, []);
+  }, [currentUser?.id]);
 
   const handleManualRefresh = () => {
     setRefreshing(true);

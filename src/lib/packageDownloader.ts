@@ -2,7 +2,8 @@ import JSZip from 'jszip';
 import { BuildJob, BuildArtifact, AppProject } from '../types';
 import { createProjectZip } from './projectGenerator';
 import { buildClientSignedAndroidApk, sanitizePackageName } from './clientApkBuilder';
-import { supabase } from './supabase';
+import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { auth, db, compactPngIconForCloud, stripUndefinedDeep } from './firebase';
 
 const API_BASE = (
   typeof import.meta !== 'undefined' && (import.meta as any)?.env?.VITE_API_BASE_URL
@@ -476,65 +477,95 @@ export async function registerShareableProjectSnapshot(
 ): Promise<string | undefined> {
   try {
     let iconDataUrl = project.iconUrl || '';
-    let iconRoundDataUrl = (project as any).iconRoundUrl || '';
     if (iconDataUrl) {
       const normalized = await resolveProjectIconPngs(iconDataUrl, 512);
       if (normalized.squareDataUrl) {
         iconDataUrl = normalized.squareDataUrl;
       }
-      if (normalized.roundDataUrl) {
-        iconRoundDataUrl = normalized.roundDataUrl;
+      iconDataUrl = await compactPngIconForCloud(iconDataUrl, 650000);
+    }
+
+    const shareId = `share_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const appName = String(project.appName || 'Web2App').trim().slice(0, 120) || 'Web2App';
+    const websiteUrl = String(project.websiteUrl || 'https://www.web2app.site').slice(0, 2048);
+    const shortDescription = String(project.shortDescription || '').slice(0, 2000);
+    const developerName = String(project.developerName || 'web2app.site').slice(0, 120);
+    const targetPlatform =
+      project.targetPlatform === 'android' || project.targetPlatform === 'ios' || project.targetPlatform === 'both'
+        ? project.targetPlatform
+        : 'both';
+    const splashScreen = stripUndefinedDeep(
+      project.splashScreen || { bgColor: '#4F46E5', durationSeconds: 2, mode: 'dark' }
+    );
+    const androidConfig = stripUndefinedDeep(project.androidConfig || {});
+    const iosConfig = stripUndefinedDeep(project.iosConfig || {});
+    const permissions = stripUndefinedDeep(project.permissions || {});
+    const webViewEngine = stripUndefinedDeep(project.webViewEngine || {});
+
+    const fbUser = auth.currentUser;
+    let cloudSaved = false;
+    if (fbUser && fbUser.emailVerified) {
+      try {
+        const firestoreSnapshot = stripUndefinedDeep({
+          id: shareId,
+          ownerId: fbUser.uid,
+          projectId: String(project.id || 'draft').slice(0, 128),
+          appName,
+          websiteUrl,
+          shortDescription,
+          developerName,
+          targetPlatform,
+          iconUrl: iconDataUrl,
+          splashScreen,
+          androidConfig,
+          iosConfig,
+          permissions,
+          webViewEngine,
+          createdAt: serverTimestamp(),
+        });
+        await setDoc(doc(db, 'shareSnapshots', shareId), firestoreSnapshot);
+        cloudSaved = true;
+      } catch (err) {
+        console.warn('Firestore shareSnapshot write notice:', err);
       }
     }
 
-    const snapshotPayload = {
-      id: project.id || 'draft',
-      appName: project.appName || 'Web2App',
-      websiteUrl: project.websiteUrl || 'https://www.web2app.site',
-      developerName: project.developerName || 'web2app.site',
-      targetPlatform: project.targetPlatform || 'both',
-      iconUrl: iconDataUrl,
-      iconRoundUrl: iconRoundDataUrl,
-      splashScreen: project.splashScreen || { bgColor: '#4F46E5', durationSeconds: 2, mode: 'dark' },
-      androidConfig: project.androidConfig || {},
-      iosConfig: project.iosConfig || {},
-      permissions: project.permissions || {},
-      webViewEngine: project.webViewEngine || {},
-    };
-
+    // Best-effort mirror to Express in-memory store (also supports unauthenticated previews)
     try {
+      const serverPayload = {
+        id: project.id || 'draft',
+        appName,
+        websiteUrl,
+        shortDescription,
+        developerName,
+        targetPlatform,
+        iconUrl: iconDataUrl,
+        splashScreen,
+        androidConfig,
+        iosConfig,
+        permissions,
+        webViewEngine,
+      };
       const res = await fetchWithTimeout(
         apiUrl('/api/share-package'),
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-          body: JSON.stringify({ project: snapshotPayload }),
+          body: JSON.stringify({ shareId, project: serverPayload }),
         },
         4500
       );
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
         const data = await res.json();
-        if (data?.shareId) {
-          try {
-            localStorage.setItem(`web2app_qr_share_${data.shareId}`, JSON.stringify(snapshotPayload));
-          } catch {
-            // ignore storage quota
-          }
-          return String(data.shareId);
-        }
+        if (cloudSaved) return shareId;
+        if (data?.shareId) return String(data.shareId);
       }
     } catch {
-      // Static host fallback: store in localStorage under project id
+      // ignore Express fallback errors when cloud snapshot succeeded
     }
 
-    if (project.id && project.id !== 'draft') {
-      try {
-        localStorage.setItem(`web2app_qr_share_proj_${project.id}`, JSON.stringify(snapshotPayload));
-      } catch {
-        // ignore storage quota
-      }
-    }
+    if (cloudSaved) return shareId;
   } catch {
     // non-fatal
   }
@@ -554,9 +585,12 @@ export async function resolveSharedProjectForQrDownload(
     return {
       ...baseProject,
       ...resolved,
-      id: baseProject.id !== 'qr_download' ? baseProject.id : resolved.id || baseProject.id,
-      appName: baseProject.appName || resolved.appName || 'Web2App',
-      websiteUrl: baseProject.websiteUrl || resolved.websiteUrl || 'https://www.web2app.site',
+      id:
+        baseProject.id !== 'qr_download'
+          ? baseProject.id
+          : (resolved as any).projectId || resolved.id || baseProject.id,
+      appName: resolved.appName || baseProject.appName || 'Web2App',
+      websiteUrl: resolved.websiteUrl || baseProject.websiteUrl || 'https://www.web2app.site',
       iconUrl: resolved.iconUrl || baseProject.iconUrl || '',
       splashScreen: {
         ...(resolved.splashScreen || {}),
@@ -575,8 +609,21 @@ export async function resolveSharedProjectForQrDownload(
     };
   };
 
-  // 1. Try Express share snapshot by shareId (works for both saved projects & unsaved Wizard drafts)
-  if (shareId) {
+  // 1. Primary cross-device lookup: Cloud Firestore shareSnapshots (no login required)
+  if (shareId && /^[a-zA-Z0-9_\-]+$/.test(shareId)) {
+    try {
+      const snap = await Promise.race([
+        getDoc(doc(db, 'shareSnapshots', shareId)),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 4500)),
+      ]);
+      if (snap && snap.exists()) {
+        return mergeResolved(snap.data() as Partial<AppProject>);
+      }
+    } catch {
+      // continue to Express fallback
+    }
+
+    // 2. Fallback: Express share snapshot by shareId
     try {
       const res = await fetchWithTimeout(apiUrl(`/api/share-package/${encodeURIComponent(shareId)}`), {}, 4000);
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
@@ -587,22 +634,13 @@ export async function resolveSharedProjectForQrDownload(
         }
       }
     } catch {
-      // continue to fallbacks
-    }
-
-    try {
-      const cachedRaw = localStorage.getItem(`web2app_qr_share_${shareId}`);
-      if (cachedRaw) {
-        return mergeResolved(JSON.parse(cachedRaw));
-      }
-    } catch {
-      // ignore
+      // continue
     }
   }
 
   const hasSavedId = baseProject.id && baseProject.id !== 'draft' && baseProject.id !== 'qr_download';
 
-  // 2. Try Express public manifest by projectId
+  // 3. Express public manifest by projectId (for server-cached projects)
   if (hasSavedId) {
     try {
       const res = await fetchWithTimeout(
@@ -615,42 +653,6 @@ export async function resolveSharedProjectForQrDownload(
         const data = await res.json();
         if (data?.project) {
           return mergeResolved(data.project);
-        }
-      }
-    } catch {
-      // continue to Supabase fallback
-    }
-
-    // 3. Try Supabase public project lookup (cross-device on static hosting without backend)
-    try {
-      const sbPromise = Promise.resolve(
-        supabase
-          .from('projects')
-          .select('id, appName, websiteUrl, iconUrl, splashScreen, androidConfig, iosConfig, permissions, webViewEngine')
-          .eq('id', baseProject.id)
-          .maybeSingle()
-      );
-      const sbRes = await Promise.race([
-        sbPromise,
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
-      ]);
-      if (sbRes && !sbRes.error && sbRes.data) {
-        return mergeResolved(sbRes.data as Partial<AppProject>);
-      }
-    } catch {
-      // ignore
-    }
-
-    // 4. Same-device localStorage caches
-    try {
-      const snapRaw = localStorage.getItem(`web2app_qr_share_proj_${baseProject.id}`);
-      if (snapRaw) return mergeResolved(JSON.parse(snapRaw));
-      const localRaw = localStorage.getItem('web2app_local_projects');
-      if (localRaw) {
-        const parsed = JSON.parse(localRaw);
-        if (Array.isArray(parsed)) {
-          const match = parsed.find((p: any) => p?.id === baseProject.id);
-          if (match) return mergeResolved(match);
         }
       }
     } catch {

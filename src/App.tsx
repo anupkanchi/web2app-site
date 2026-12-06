@@ -11,8 +11,9 @@ import { DocsView } from './components/DocsView';
 import { PrivacySecurityView } from './components/PrivacySecurityView';
 import { AuthModal } from './components/AuthModal';
 import { MobileDevicePreview } from './components/MobileDevicePreview';
-import { api } from './lib/api';
-import { supabase } from './lib/supabase';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth } from './lib/firebase';
+import { api, syncFirebaseUserToProfile, clearStoredToken } from './lib/api';
 import { downloadProjectPackage, resolveSharedProjectForQrDownload } from './lib/packageDownloader';
 import { AppProject, BuildJob, Platform, BuildFormat, UserProfile, UserWarning } from './types';
 import { Smartphone, X, ShieldAlert, Heart, Download, CheckCircle2, AlertTriangle } from 'lucide-react';
@@ -234,101 +235,63 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [previewingProject]);
 
-  // Check current session on startup (HttpOnly Cookie & Supabase Auth)
+  // Subscribe to Firebase Authentication state across refreshes and devices
   useEffect(() => {
-    // Fallback relay if OAuth provider redirected popup back to root '/'
-    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-    const queryParams = new URLSearchParams(window.location.search);
-    const hasOAuthParams =
-      hashParams.has('access_token') ||
-      queryParams.has('code') ||
-      hashParams.has('error') ||
-      queryParams.has('error');
-
-    if (hasOAuthParams && window.opener && !window.opener.closed) {
-      const payload = {
-        type: 'WEB2APP_GOOGLE_AUTH',
-        access_token: hashParams.get('access_token') || '',
-        refresh_token: hashParams.get('refresh_token') || '',
-        code: queryParams.get('code') || '',
-        error: queryParams.get('error') || hashParams.get('error') || '',
-        error_description: queryParams.get('error_description') || hashParams.get('error_description') || '',
-      };
-      try {
-        window.opener.postMessage(payload, window.location.origin);
-      } catch {
-        // ignore
-      }
-      try {
-        if (typeof BroadcastChannel !== 'undefined') {
-          const bc = new BroadcastChannel('web2app_auth_channel');
-          bc.postMessage(payload);
-          bc.close();
-        }
-      } catch {
-        // ignore
-      }
-      window.setTimeout(() => window.close(), 300);
-      return;
-    }
-
     let cancelled = false;
-    const initAuth = async () => {
-      try {
-        const user = await api.getCurrentUser();
-        if (!cancelled && user) {
-          setCurrentUser(user);
-          setActiveTab((prev) => (prev === 'landing' ? defaultHomeForUser(user) : prev));
-        }
-      } catch (err) {
-        console.warn('Auth initialization note:', err);
+
+    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
+      if (cancelled) return;
+
+      if (!fbUser) {
+        clearStoredToken();
+        setCurrentUser(null);
+        setProjects([]);
+        setBuilds([]);
+        setAccountWarnings([]);
+        return;
       }
-    };
-    initAuth();
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-      if ((event === 'SIGNED_IN' || event === 'USER_UPDATED') && session?.user && session?.access_token) {
-        const existingCached = api.getCachedUser();
-        const sbEmail = String(session.user.email || '').trim().toLowerCase();
-        const cachedEmail = String(existingCached?.email || '').trim().toLowerCase();
+      if (!fbUser.emailVerified) {
+        return;
+      }
 
-        // Never allow a background Supabase event to overwrite an already-signed-in account
-        if (existingCached && cachedEmail && sbEmail && cachedEmail !== sbEmail) {
-          return;
+      const existingCached = api.getCachedUser();
+      if (existingCached && existingCached.id === fbUser.uid) {
+        setCurrentUser((prev) => prev || existingCached);
+        return;
+      }
+
+      try {
+        const profile = await syncFirebaseUserToProfile(fbUser);
+        if (cancelled) return;
+        setCurrentUser(profile);
+        if (pendingConvertUrlRef.current) {
+          const target = pendingConvertUrlRef.current;
+          pendingConvertUrlRef.current = null;
+          setPendingConvertUrl(null);
+          setEditingProject(createPresetDraftProject(target));
+          setActiveTab('wizard');
+        } else {
+          setActiveTab((prev) =>
+            prev === 'wizard' || (prev === 'admin' && isStaffUser(profile))
+              ? prev
+              : defaultHomeForUser(profile)
+          );
         }
-        // Skip redundant sync if AuthModal/login flow already authenticated this exact user
-        if (event === 'SIGNED_IN' && existingCached && cachedEmail === sbEmail) {
-          return;
-        }
-
-        try {
-          const synced = await api.syncSupabaseUser(session.user, session.access_token);
-          if (!cancelled && synced?.user) {
-            setCurrentUser(synced.user);
-            if (pendingConvertUrlRef.current) {
-              const target = pendingConvertUrlRef.current;
-              pendingConvertUrlRef.current = null;
-              setPendingConvertUrl(null);
-              setEditingProject(createPresetDraftProject(target));
-              setActiveTab('wizard');
-            } else {
-              setActiveTab((prev) =>
-                prev === 'wizard' || (prev === 'admin' && isStaffUser(synced.user))
-                  ? prev
-                  : defaultHomeForUser(synced.user)
-              );
-            }
-            setIsAuthModalOpen(false);
+        setIsAuthModalOpen(false);
+      } catch (err: any) {
+        if (!cancelled) {
+          console.warn('Firebase auth state sync note:', err);
+          if (err?.message && (err.message.includes('suspended') || err.message.includes('banned'))) {
+            setAppError(err.message);
           }
-        } catch (e) {
-          console.warn('Supabase auth state sync note:', e);
         }
       }
     });
 
     return () => {
       cancelled = true;
-      subscription.unsubscribe();
+      unsubscribe();
     };
   }, []);
 

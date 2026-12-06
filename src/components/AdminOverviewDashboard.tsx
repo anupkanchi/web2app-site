@@ -88,7 +88,7 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
 
   useEffect(() => {
     loadDirectory();
-  }, []);
+  }, [currentUser?.id]);
 
   useEffect(() => {
     if (!feedback) return;
