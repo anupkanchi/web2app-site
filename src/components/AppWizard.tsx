@@ -594,7 +594,24 @@ export const AppWizard: React.FC<AppWizardProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {project.websiteUrl && (
+            <button
+              type="button"
+              id="wizard-test-simulator-btn"
+              onClick={() => {
+                if (onPreviewApp) {
+                  onPreviewApp(project as AppProject);
+                } else {
+                  setShowInlinePreview(true);
+                }
+              }}
+              className="px-4 py-2 text-xs font-semibold rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white transition-all flex items-center gap-1.5 shadow-xs cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>Test in Simulator</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onCancel}
@@ -765,15 +782,32 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                         <span className="text-slate-600 dark:text-slate-300">Target Website:</span>
                         <span className="font-mono text-indigo-600 dark:text-indigo-400 font-medium truncate max-w-xs">{project.websiteUrl}</span>
                       </div>
-                      <a
-                        href={project.websiteUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 hover:text-indigo-600 dark:hover:text-indigo-400 text-slate-700 dark:text-slate-200 font-medium transition-colors shadow-2xs"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        <span>Open &amp; Check Website</span>
-                      </a>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          id="wizard-step1-simulator-btn"
+                          onClick={() => {
+                            if (onPreviewApp) {
+                              onPreviewApp(project as AppProject);
+                            } else {
+                              setShowInlinePreview(true);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold transition-colors shadow-2xs cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Test in Simulator</span>
+                        </button>
+                        <a
+                          href={project.websiteUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-700 border border-slate-300 dark:border-slate-600 hover:text-indigo-600 dark:hover:text-indigo-400 text-slate-700 dark:text-slate-200 font-medium transition-colors shadow-2xs"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          <span>Open &amp; Check Website</span>
+                        </a>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -2193,12 +2227,12 @@ export const AppWizard: React.FC<AppWizardProps> = ({
         {/* Inline Mobile Simulator Preview with Prominent Exit Option */}
         {showInlinePreview && (
           <div
-            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
             onClick={(e) => {
               if (e.target === e.currentTarget) setShowInlinePreview(false);
             }}
           >
-            <div className="w-full max-w-4xl max-h-[95vh] bg-slate-900 rounded-3xl p-6 border border-slate-800 shadow-2xl relative flex flex-col items-center">
+            <div className="w-full max-w-4xl max-h-[95vh] overflow-y-auto bg-slate-900 rounded-3xl p-6 border border-slate-800 shadow-2xl relative flex flex-col items-center">
               <div className="w-full flex items-center justify-between pb-4 border-b border-slate-800 mb-4">
                 <div className="flex items-center gap-3">
                   <span className="font-bold text-white text-sm">
@@ -2219,7 +2253,7 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                 </button>
               </div>
               <MobileDevicePreview
-                url={project.websiteUrl || 'https://web2app.site'}
+                url={project.websiteUrl || 'https://example.com'}
                 appName={project.appName || 'Mobile App'}
                 targetPlatform={project.targetPlatform || 'both'}
                 splashBg={project.splashScreen?.bgColor || '#0F172A'}
@@ -2229,7 +2263,9 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                 version={project.androidConfig?.versionName}
                 versionCode={project.androidConfig?.versionCode}
                 projectId={project.id}
+                validationResult={urlValidation}
                 defaultShowQr={true}
+                allowAppDownloadQr={Boolean(currentUser)}
                 onClose={() => setShowInlinePreview(false)}
               />
             </div>

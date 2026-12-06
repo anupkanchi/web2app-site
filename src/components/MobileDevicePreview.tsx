@@ -139,11 +139,17 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
     ? /^https?:\/\//i.test(url)
       ? url
       : `https://${url}`
-    : 'https://yourwebsite.com';
+    : 'https://example.com';
+
+  const [iframeUrl, setIframeUrl] = useState<string>(formattedUrl);
+  const [displayUrl, setDisplayUrl] = useState<string>(formattedUrl);
+  const [navStack, setNavStack] = useState<string[]>([formattedUrl]);
+  const [navIndex, setNavIndex] = useState<number>(0);
+  const [simBlocked, setSimBlocked] = useState<{ url: string; status?: number } | null>(null);
 
   const previewSrc = useProxy
-    ? `/api/webview-proxy?url=${encodeURIComponent(formattedUrl)}`
-    : formattedUrl;
+    ? `/api/webview-proxy?url=${encodeURIComponent(iframeUrl)}`
+    : iframeUrl;
 
   const previewProject = {
     id: projectId || 'draft',
@@ -269,16 +275,96 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
     };
   }, [activeQrTarget]);
 
+  // Sync navigation history whenever target root URL changes
+  useEffect(() => {
+    setIframeUrl(formattedUrl);
+    setDisplayUrl(formattedUrl);
+    setNavStack([formattedUrl]);
+    setNavIndex(0);
+    setSimBlocked(null);
+    setIframeLoading(true);
+  }, [formattedUrl]);
+
+  // Listen to bridge messages from the proxied simulator iframe
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (iframeRef.current && event.source !== iframeRef.current.contentWindow) {
+        return;
+      }
+      const data = event.data;
+      if (!data || typeof data !== 'object') return;
+      if (data.type === 'web2app-sim-ready') {
+        setIframeLoading(false);
+        if (typeof data.url === 'string' && data.url) {
+          setDisplayUrl(data.url);
+        }
+      } else if (data.type === 'web2app-sim-nav' && typeof data.url === 'string') {
+        const nextUrl = data.url;
+        setSimBlocked(null);
+        setIframeLoading(true);
+        setDisplayUrl(nextUrl);
+        setNavStack((prev) => {
+          const base = prev.slice(0, navIndex + 1);
+          if (base[base.length - 1] === nextUrl) return base;
+          const updated = [...base, nextUrl];
+          setNavIndex(updated.length - 1);
+          return updated;
+        });
+      } else if (data.type === 'web2app-sim-blocked') {
+        setIframeLoading(false);
+        setSimBlocked({
+          url: typeof data.url === 'string' ? data.url : displayUrl,
+          status: typeof data.status === 'number' ? data.status : undefined,
+        });
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [navIndex, displayUrl]);
+
   // Auto-dismiss loading overlay so simulator is never stuck
   useEffect(() => {
     setIframeLoading(true);
     const timer = setTimeout(() => {
       setIframeLoading(false);
-    }, 2800);
+    }, 3500);
     return () => clearTimeout(timer);
-  }, [iframeKey, formattedUrl, useProxy, previewMode]);
+  }, [iframeKey, iframeUrl, useProxy, previewMode]);
 
   const handleRefresh = () => {
+    setSimBlocked(null);
+    setIframeLoading(true);
+    setIframeUrl(displayUrl);
+    setIframeKey((prev) => prev + 1);
+  };
+
+  const handleBack = () => {
+    if (navIndex > 0) {
+      const prevIdx = navIndex - 1;
+      const prevUrl = navStack[prevIdx];
+      setNavIndex(prevIdx);
+      setDisplayUrl(prevUrl);
+      setIframeUrl(prevUrl);
+      setSimBlocked(null);
+      setIframeLoading(true);
+      setIframeKey((prev) => prev + 1);
+      return;
+    }
+    if (iframeRef.current) {
+      try {
+        iframeRef.current.contentWindow?.history.back();
+      } catch {
+        // ignore cross-origin
+      }
+    }
+  };
+
+  const handleHome = () => {
+    setSimBlocked(null);
+    setNavStack([formattedUrl]);
+    setNavIndex(0);
+    setDisplayUrl(formattedUrl);
+    setIframeUrl(formattedUrl);
     setIframeLoading(true);
     setIframeKey((prev) => prev + 1);
   };
@@ -395,7 +481,7 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
           </button>
 
           <a
-            href={formattedUrl}
+            href={displayUrl}
             target="_blank"
             rel="noopener noreferrer"
             title="Open website in new browser tab"
@@ -625,26 +711,41 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
         </div>
       )}
 
-      {/* Frame Warning & Mode Switcher if X-Frame-Options or blocked */}
-      {validationResult && !validationResult.canEmbed && (
-        <div className="w-full max-w-xl mb-3 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+      {/* Frame Warning & Mode Switcher if X-Frame-Options or WAF blocked */}
+      {(simBlocked || (!useProxy && validationResult && !validationResult.canEmbed)) && (
+        <div className="w-full max-w-xl mb-3 p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/60 text-xs text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
             <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
-            <span>Target site has strict framing headers. Toggle simulated container to preview live interactions:</span>
+            <span>
+              {simBlocked
+                ? 'Target site firewall blocked proxy preview. Try Direct mode, Simulated view, or open directly:'
+                : 'Direct framing is restricted by this site. Switch to Proxy ON or Simulated view:'}
+            </span>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSimBlocked(null);
+                setUseProxy((prev) => !prev);
+                setIframeKey((prev) => prev + 1);
+              }}
+              className="px-2.5 py-1 rounded-md font-semibold text-[11px] bg-white dark:bg-slate-800 text-amber-900 dark:text-amber-100 border border-amber-300 dark:border-amber-700 hover:bg-amber-100 transition-colors cursor-pointer"
+            >
+              {useProxy ? 'Try Direct' : 'Use Proxy'}
+            </button>
             <button
               type="button"
               onClick={() => setPreviewMode(previewMode === 'live' ? 'interactive_sim' : 'live')}
-              className="px-2.5 py-1 rounded-md font-semibold text-[11px] bg-amber-200 dark:bg-amber-900/80 text-amber-900 dark:text-amber-100 hover:bg-amber-300 transition-colors"
+              className="px-2.5 py-1 rounded-md font-semibold text-[11px] bg-amber-200 dark:bg-amber-900/80 text-amber-900 dark:text-amber-100 hover:bg-amber-300 transition-colors cursor-pointer"
             >
               {previewMode === 'live' ? 'Show Sim' : 'Live URL'}
             </button>
             <a
-              href={formattedUrl}
+              href={displayUrl}
               target="_blank"
-              rel="noreferrer"
-              className="p-1 rounded text-amber-700 hover:text-amber-900"
+              rel="noreferrer noopener"
+              className="p-1 rounded text-amber-700 hover:text-amber-900 dark:text-amber-300"
               title="Open website in new tab"
             >
               <ExternalLink className="w-3.5 h-3.5" />
@@ -717,8 +818,8 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
                 )}
                 <span className="truncate">{appName || 'Mobile App'}</span>
               </div>
-              <div className="text-[10px] text-slate-400 font-mono truncate max-w-[120px]">
-                {formattedUrl.replace(/^https?:\/\//i, '')}
+              <div className="text-[10px] text-slate-400 font-mono truncate max-w-[130px]">
+                {displayUrl.replace(/^https?:\/\//i, '')}
               </div>
             </div>
 
@@ -747,13 +848,13 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
               {previewMode === 'live' ? (
                 <iframe
                   ref={iframeRef}
-                  key={`${iframeKey}-${useProxy}-${previewSrc}`}
+                  key={`${iframeKey}-${useProxy}-${iframeUrl}`}
                   src={previewSrc}
                   onLoad={() => setIframeLoading(false)}
                   onError={() => setIframeLoading(false)}
                   title={`${appName} Mobile Preview`}
                   className="w-full h-full border-0 bg-white block"
-                  sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-modals"
+                  sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads"
                   referrerPolicy="no-referrer"
                 />
               ) : (
@@ -807,29 +908,28 @@ export const MobileDevicePreview: React.FC<MobileDevicePreviewProps> = ({
             <div className="h-12 px-6 border-t border-slate-100 dark:border-slate-800/80 bg-white dark:bg-slate-950 flex items-center justify-around text-slate-400 dark:text-slate-500">
               <button
                 type="button"
-                onClick={() => {
-                  if (iframeRef.current) {
-                    try {
-                      iframeRef.current.contentWindow?.history.back();
-                    } catch {
-                      // ignore
-                    }
-                  }
-                }}
-                className="p-1 hover:text-indigo-600 transition-colors"
+                onClick={handleBack}
+                className={`p-1 transition-colors cursor-pointer ${
+                  navIndex > 0 ? 'text-slate-700 dark:text-slate-200 hover:text-indigo-600' : 'hover:text-indigo-600 opacity-60'
+                }`}
                 title="Back"
               >
                 <ChevronLeft className="w-5 h-5" />
               </button>
               <button
                 type="button"
-                onClick={handleRefresh}
-                className="p-1 hover:text-indigo-600 transition-colors"
+                onClick={handleHome}
+                className="p-1 hover:text-indigo-600 transition-colors cursor-pointer"
                 title="Home"
               >
                 <Home className="w-4 h-4" />
               </button>
-              <button type="button" className="p-1 hover:text-indigo-600 transition-colors" title="Menu">
+              <button
+                type="button"
+                onClick={handleRefresh}
+                className="p-1 hover:text-indigo-600 transition-colors cursor-pointer"
+                title="Reload"
+              >
                 <Menu className="w-4 h-4" />
               </button>
             </div>

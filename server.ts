@@ -802,6 +802,19 @@ function userOwnsRecord(
   return Boolean(uEmail && rEmail && uEmail === rEmail);
 }
 
+const SUPER_ADMIN_EMAIL = 'anupkanchi@gmail.com';
+
+function isSuperAdminUser(user?: { email?: string; role?: string } | null): boolean {
+  if (!user) return false;
+  const roleMatch = (user.role || '').toLowerCase() === 'super_admin';
+  const emailMatch = (user.email || '').trim().toLowerCase() === SUPER_ADMIN_EMAIL;
+  return roleMatch || emailMatch;
+}
+
+function isSuperAdminEmail(email?: string | null): boolean {
+  return typeof email === 'string' && email.trim().toLowerCase() === SUPER_ADMIN_EMAIL;
+}
+
 async function requireAdmin(
   req: Request,
   res: Response,
@@ -814,7 +827,11 @@ async function requireAdmin(
   }
   const userRole = (user.role || '').toLowerCase() as UserRole;
   if (!allowedRoles.includes(userRole)) {
-    res.status(403).json({ error: 'Forbidden: Insufficient privileges for this admin operation.' });
+    res.status(403).json({ error: 'Forbidden: Only Super Admin can perform this action or view this resource.' });
+    return null;
+  }
+  if (allowedRoles.length === 1 && allowedRoles[0] === 'super_admin' && !isSuperAdminEmail(user.email)) {
+    res.status(403).json({ error: 'Forbidden: Super Admin privileges required.' });
     return null;
   }
   return user;
@@ -1190,12 +1207,48 @@ app.get('/api/webview-proxy', async (req: Request, res: Response) => {
     return res.status(400).send('Invalid or unsupported target URL');
   }
 
+  const renderBlockedDiagnostic = (blockedUrl: string, reasonText: string, statusCode?: number) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    const safeHref = escapeHtml(blockedUrl);
+    const safeErr = escapeHtml(reasonText);
+    const safeUrlJson = JSON.stringify(blockedUrl).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+    return res.status(200).send(`<!DOCTYPE html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; padding: 24px; margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 80vh; text-align: center; }
+    .card { background: #1e293b; border-radius: 16px; padding: 24px; max-width: 320px; border: 1px solid #334155; }
+    h2 { font-size: 16px; margin: 0 0 8px; color: #38bdf8; }
+    p { font-size: 12px; color: #94a3b8; line-height: 1.5; margin: 0 0 16px; }
+    a { display: inline-block; background: #4f46e5; color: white; text-decoration: none; padding: 8px 16px; border-radius: 8px; font-size: 12px; font-weight: 600; }
+  </style>
+  <script>
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'web2app-sim-blocked', url: ${safeUrlJson}, status: ${Number(statusCode || 0)} }, '*');
+      }
+    } catch (e) {}
+  </script>
+</head>
+<body>
+  <div class="card">
+    <h2>WebView Container Preview</h2>
+    <p>${safeErr} In the compiled Android APK / iOS app, native WebView loads this website directly on the device.</p>
+    <a href="${safeHref}" target="_blank" rel="noopener noreferrer">Open Website Directly &rarr;</a>
+  </div>
+</body>
+</html>`);
+  };
+
   try {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
+    const timeout = setTimeout(() => controller.abort(), 12000);
 
     const upstream = await fetch(rawUrl, {
       method: 'GET',
+      redirect: 'follow',
       headers: {
         'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1 Web2App/2.0',
         'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -1205,38 +1258,131 @@ app.get('/api/webview-proxy', async (req: Request, res: Response) => {
     });
     clearTimeout(timeout);
 
+    const finalUrl = upstream.url || rawUrl;
+    if (!isSafeExternalUrl(finalUrl)) {
+      return res.status(400).send('Blocked unsafe redirect target');
+    }
+
     const contentType = upstream.headers.get('content-type') || 'text/html';
 
     if (!contentType.includes('text/html') && !contentType.includes('application/xhtml')) {
       const buffer = await upstream.arrayBuffer();
       res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'no-store');
       return res.send(Buffer.from(buffer));
     }
 
-    const finalUrl = upstream.url || rawUrl;
     let html = await upstream.text();
+
+    const isChallengeBlocked =
+      (upstream.status === 403 || upstream.status === 429 || upstream.status === 503) &&
+      (/cf-mitigated|cf-browser-verification|__cf_chl_|Just a moment\.\.\.|Attention Required!\s*\|\s*Cloudflare|Enable JavaScript and cookies to continue/i.test(html) ||
+        html.trim().length < 800);
+
+    if (isChallengeBlocked || (!upstream.ok && html.trim().length < 200)) {
+      return renderBlockedDiagnostic(
+        finalUrl,
+        `Blocked by site firewall or bot protection (HTTP ${upstream.status}). Try switching to Direct mode or open the website directly.`,
+        upstream.status
+      );
+    }
+
+    // Strip meta-level framing / CSP directives that prevent previewing inside the simulator
+    html = html.replace(
+      /<meta[^>]*http-equiv\s*=\s*["']?(?:Content-Security-Policy|Content-Security-Policy-Report-Only|X-Frame-Options)["']?[^>]*>/gi,
+      ''
+    );
 
     res.removeHeader('X-Frame-Options');
     res.removeHeader('Content-Security-Policy');
     res.removeHeader('Content-Security-Policy-Report-Only');
     res.removeHeader('Cross-Origin-Opener-Policy');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
 
     const safeHref = escapeHtml(finalUrl);
-    let targetPath = '/';
-    try {
-      const fp = new URL(finalUrl);
-      targetPath = `${fp.pathname || '/'}${fp.search || ''}${fp.hash || ''}`;
-    } catch {
-      targetPath = '/';
-    }
+    const safeTargetJson = JSON.stringify(finalUrl).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
     const hasViewportMeta = /<meta[^>]+name=["']?viewport["']?[^>]*>/i.test(html);
     const viewportMetaTag = hasViewportMeta
       ? ''
       : '<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">';
     const fitStyleTag =
       '<style id="web2app-fit-guard">html,body{max-width:100%!important;overflow-x:hidden!important;-webkit-text-size-adjust:100%;}</style>';
-    const baseTag = `<base href="${safeHref}">${viewportMetaTag}${fitStyleTag}<script>(function(){try{if(window.location&&window.location.pathname==='/api/webview-proxy'){window.history.replaceState(null,'',${JSON.stringify(targetPath)});}}catch(e){}})();</script>`;
+    const bridgeScript = `<script id="web2app-sim-bridge">(function(){
+  var TARGET_URL=${safeTargetJson};
+  function notify(type,url){
+    try{
+      if(window.parent&&window.parent!==window){
+        window.parent.postMessage({type:type,url:url||TARGET_URL,title:document.title||''},'*');
+      }
+    }catch(e){}
+  }
+  function toProxy(absUrl){
+    return '/api/webview-proxy?url='+encodeURIComponent(absUrl);
+  }
+  if(document.readyState==='loading'){
+    document.addEventListener('DOMContentLoaded',function(){notify('web2app-sim-ready',TARGET_URL);});
+  }else{
+    notify('web2app-sim-ready',TARGET_URL);
+  }
+  window.addEventListener('load',function(){notify('web2app-sim-ready',TARGET_URL);});
+  document.addEventListener('click',function(e){
+    if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+    var el=e.target;
+    while(el&&el.tagName!=='A'){el=el.parentElement;}
+    if(!el)return;
+    var rawHref=(el.getAttribute('href')||'').trim();
+    var lower=rawHref.toLowerCase();
+    if(!lower||lower.charAt(0)==='#'||lower.indexOf('javascript:')===0||lower.indexOf('mailto:')===0||lower.indexOf('tel:')===0||lower.indexOf('sms:')===0||lower.indexOf('data:')===0||lower.indexOf('blob:')===0)return;
+    var absUrl=el.href||'';
+    var absLow=absUrl.toLowerCase();
+    if(absLow.indexOf('http://')!==0&&absLow.indexOf('https://')!==0)return;
+    e.preventDefault();
+    e.stopPropagation();
+    notify('web2app-sim-nav',absUrl);
+    window.location.href=toProxy(absUrl);
+  },true);
+  document.addEventListener('submit',function(e){
+    if(e.defaultPrevented)return;
+    var form=e.target;
+    if(!form||form.tagName!=='FORM')return;
+    var method=(form.getAttribute('method')||'get').toLowerCase();
+    if(method!=='get')return;
+    try{
+      var rawAction=form.getAttribute('action')||TARGET_URL;
+      var resolved=new URL(rawAction,TARGET_URL);
+      if(resolved.protocol!=='http:'&&resolved.protocol!=='https:')return;
+      var fd=new FormData(form);
+      fd.forEach(function(v,k){if(typeof v==='string')resolved.searchParams.append(k,v);});
+      e.preventDefault();
+      var nextUrl=resolved.toString();
+      notify('web2app-sim-nav',nextUrl);
+      window.location.href=toProxy(nextUrl);
+    }catch(err){}
+  },true);
+  try{
+    var origOpen=window.open;
+    window.open=function(u){
+      if(typeof u==='string'){
+        var low=u.trim().toLowerCase();
+        if(low&&low.indexOf('javascript:')!==0&&low.indexOf('mailto:')!==0&&low.indexOf('tel:')!==0&&low.indexOf('about:')!==0){
+          try{
+            var resolved=new URL(u,TARGET_URL);
+            if(resolved.protocol==='http:'||resolved.protocol==='https:'){
+              var nextUrl=resolved.toString();
+              notify('web2app-sim-nav',nextUrl);
+              window.location.href=toProxy(nextUrl);
+              return window;
+            }
+          }catch(err){}
+        }
+      }
+      return origOpen?origOpen.apply(window,arguments):null;
+    };
+  }catch(e){}
+})();</script>`;
+
+    const baseTag = `<base href="${safeHref}">${viewportMetaTag}${fitStyleTag}${bridgeScript}`;
     if (/<head[^>]*>/i.test(html)) {
       html = html.replace(/<head[^>]*>/i, (match) => `${match}\n${baseTag}`);
     } else {
@@ -1245,31 +1391,10 @@ app.get('/api/webview-proxy', async (req: Request, res: Response) => {
 
     return res.send(html);
   } catch (err: any) {
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    const safeHref = escapeHtml(rawUrl);
-    const safeErr = escapeHtml(err?.message || 'Host unreachable');
-    return res.send(`
-      <!DOCTYPE html>
-      <html>
-      <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <style>
-          body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; padding: 24px; margin: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 80vh; text-align: center; }
-          .card { background: #1e293b; border-radius: 16px; padding: 24px; max-width: 320px; border: 1px solid #334155; }
-          h2 { font-size: 16px; margin: 0 0 8px; color: #38bdf8; }
-          p { font-size: 12px; color: #94a3b8; line-height: 1.5; margin: 0 0 16px; }
-          a { display: inline-block; background: #4f46e5; color: white; text-decoration: none; padding: 8px 16px; border-radius: 8px; font-size: 12px; font-weight: 600; }
-        </style>
-      </head>
-      <body>
-        <div class="card">
-          <h2>WebView Container Preview</h2>
-          <p>Could not fetch live external page (${safeErr}). The native mobile app will open this URL via standard system WebView.</p>
-          <a href="${safeHref}" target="_blank" rel="noopener noreferrer">Open Website Directly &rarr;</a>
-        </div>
-      </body>
-      </html>
-    `);
+    return renderBlockedDiagnostic(
+      rawUrl,
+      `Could not fetch live external page (${err?.message || 'Host unreachable'}).`
+    );
   }
 });
 
@@ -2714,27 +2839,41 @@ app.get('/api/content', (req: Request, res: Response) => {
 app.get('/api/admin/dashboard', async (req: Request, res: Response) => {
   const admin = await requireAdmin(req, res);
   if (!admin) return;
+  const callerIsSuper = isSuperAdminUser(admin);
 
-  const totalUsers = db.users.length;
-  const activeUsers = db.users.filter((u) => u.status === 'active' || !u.status).length;
-  const suspendedUsers = db.users.filter((u) => u.status === 'suspended' || u.status === 'banned').length;
-  const newUsersToday = db.users.filter((u) => new Date(u.createdAt).getTime() > Date.now() - 24 * 3600 * 1000).length;
+  const visibleUsers = callerIsSuper
+    ? db.users
+    : db.users.filter((u) => !isSuperAdminUser(u));
+  const visibleProjects = callerIsSuper
+    ? db.projects
+    : db.projects.filter((p) => !isSuperAdminEmail(p.userEmail));
+  const visibleBuilds = callerIsSuper
+    ? db.builds
+    : db.builds.filter((b) => !isSuperAdminEmail(b.userEmail));
+  const visibleReports = callerIsSuper
+    ? db.reports
+    : db.reports.filter((r) => !isSuperAdminEmail(r.reportedUserEmail) && !isSuperAdminEmail(r.reporterEmail));
 
-  const totalProjects = db.projects.length;
-  const draftProjects = db.projects.filter((p) => p.reviewStatus === 'draft').length;
-  const pendingReviewProjects = db.projects.filter((p) => p.reviewStatus === 'pending_review').length;
-  const approvedProjects = db.projects.filter((p) => p.reviewStatus === 'approved').length;
-  const rejectedProjects = db.projects.filter((p) => p.reviewStatus === 'rejected').length;
-  const suspendedProjects = db.projects.filter((p) => p.reviewStatus === 'suspended' || p.reviewStatus === 'disabled').length;
+  const totalUsers = visibleUsers.length;
+  const activeUsers = visibleUsers.filter((u) => u.status === 'active' || !u.status).length;
+  const suspendedUsers = visibleUsers.filter((u) => u.status === 'suspended' || u.status === 'banned').length;
+  const newUsersToday = visibleUsers.filter((u) => new Date(u.createdAt).getTime() > Date.now() - 24 * 3600 * 1000).length;
 
-  const totalBuilds = db.builds.length;
-  const activeBuilds = db.builds.filter((b) => b.status !== 'completed' && b.status !== 'failed').length;
-  const completedBuilds = db.builds.filter((b) => b.status === 'completed').length;
-  const failedBuilds = db.builds.filter((b) => b.status === 'failed').length;
+  const totalProjects = visibleProjects.length;
+  const draftProjects = visibleProjects.filter((p) => p.reviewStatus === 'draft').length;
+  const pendingReviewProjects = visibleProjects.filter((p) => p.reviewStatus === 'pending_review').length;
+  const approvedProjects = visibleProjects.filter((p) => p.reviewStatus === 'approved').length;
+  const rejectedProjects = visibleProjects.filter((p) => p.reviewStatus === 'rejected').length;
+  const suspendedProjects = visibleProjects.filter((p) => p.reviewStatus === 'suspended' || p.reviewStatus === 'disabled').length;
 
-  const openReports = db.reports.filter((r) => r.status === 'open' || r.status === 'action_required').length;
-  const underReviewReports = db.reports.filter((r) => r.status === 'investigating').length;
-  const resolvedReports = db.reports.filter((r) => r.status === 'resolved').length;
+  const totalBuilds = visibleBuilds.length;
+  const activeBuilds = visibleBuilds.filter((b) => b.status !== 'completed' && b.status !== 'failed').length;
+  const completedBuilds = visibleBuilds.filter((b) => b.status === 'completed').length;
+  const failedBuilds = visibleBuilds.filter((b) => b.status === 'failed').length;
+
+  const openReports = visibleReports.filter((r) => r.status === 'open' || r.status === 'action_required').length;
+  const underReviewReports = visibleReports.filter((r) => r.status === 'investigating').length;
+  const resolvedReports = visibleReports.filter((r) => r.status === 'resolved').length;
 
   const stats: AdminStats = {
     totalUsers,
@@ -2767,9 +2906,11 @@ app.get('/api/admin/dashboard', async (req: Request, res: Response) => {
 app.get('/api/admin/users', async (req: Request, res: Response) => {
   const admin = await requireAdmin(req, res);
   if (!admin) return;
+  const callerIsSuper = isSuperAdminUser(admin);
 
+  const visibleUsers = callerIsSuper ? db.users : db.users.filter((u) => !isSuperAdminUser(u));
   // Enhance users with app counts and build counts
-  const enhanced = db.users.map((u) => {
+  const enhanced = visibleUsers.map((u) => {
     const userApps = db.projects.filter((p) => userOwnsRecord(u, p));
     const userBuilds = db.builds.filter((b) => userOwnsRecord(u, b));
     return {
@@ -2783,7 +2924,7 @@ app.get('/api/admin/users', async (req: Request, res: Response) => {
 });
 
 app.post('/api/admin/users', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const { name, email, role, plan, password } = req.body || {};
@@ -2819,7 +2960,7 @@ app.post('/api/admin/users', async (req: Request, res: Response) => {
 });
 
 app.put('/api/admin/users/:id/status', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const { status, reason } = req.body;
@@ -2851,7 +2992,7 @@ app.put('/api/admin/users/:id/status', async (req: Request, res: Response) => {
 });
 
 app.delete('/api/admin/users/:id', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const index = db.users.findIndex((u) => u.id === req.params.id);
@@ -2895,7 +3036,7 @@ app.delete('/api/admin/users/:id', async (req: Request, res: Response) => {
 });
 
 app.post('/api/admin/users/:id/notes', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const { note } = req.body || {};
@@ -2919,7 +3060,7 @@ app.post('/api/admin/users/:id/notes', async (req: Request, res: Response) => {
 });
 
 app.post('/api/admin/users/:id/warn', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res, ['super_admin', 'admin', 'moderator']);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const targetUser = db.users.find((u) => u.id === req.params.id);
@@ -2981,12 +3122,16 @@ app.post('/api/admin/users/:id/warn', async (req: Request, res: Response) => {
 app.get('/api/admin/apps', async (req: Request, res: Response) => {
   const admin = await requireAdmin(req, res);
   if (!admin) return;
+  const callerIsSuper = isSuperAdminUser(admin);
+  const visibleApps = callerIsSuper
+    ? db.projects
+    : db.projects.filter((p) => !isSuperAdminEmail(p.userEmail));
 
-  return res.json({ apps: db.projects });
+  return res.json({ apps: visibleApps });
 });
 
 app.post('/api/admin/apps/:id/review', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res, ['super_admin', 'admin', 'moderator']);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const { action, category, reason, note } = req.body;
@@ -3089,7 +3234,7 @@ app.post('/api/admin/apps/:id/review', async (req: Request, res: Response) => {
 });
 
 app.delete('/api/admin/apps/:id', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const index = db.projects.findIndex((p) => p.id === req.params.id);
@@ -3105,7 +3250,7 @@ app.delete('/api/admin/apps/:id', async (req: Request, res: Response) => {
 });
 
 app.post('/api/admin/apps/:id/notes', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const { note } = req.body;
@@ -3132,12 +3277,16 @@ app.post('/api/admin/apps/:id/notes', async (req: Request, res: Response) => {
 app.get('/api/admin/reports', async (req: Request, res: Response) => {
   const admin = await requireAdmin(req, res);
   if (!admin) return;
+  const callerIsSuper = isSuperAdminUser(admin);
+  const visibleReports = callerIsSuper
+    ? db.reports
+    : db.reports.filter((r) => !isSuperAdminEmail(r.reportedUserEmail) && !isSuperAdminEmail(r.reporterEmail));
 
-  return res.json({ reports: db.reports });
+  return res.json({ reports: visibleReports });
 });
 
 app.put('/api/admin/reports/:id/status', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const { status, resolutionNote } = req.body;
@@ -3157,12 +3306,16 @@ app.put('/api/admin/reports/:id/status', async (req: Request, res: Response) => 
 app.get('/api/admin/appeals', async (req: Request, res: Response) => {
   const admin = await requireAdmin(req, res);
   if (!admin) return;
+  const callerIsSuper = isSuperAdminUser(admin);
+  const visibleAppeals = callerIsSuper
+    ? db.appeals
+    : db.appeals.filter((a) => !isSuperAdminEmail(a.userEmail));
 
-  return res.json({ appeals: db.appeals });
+  return res.json({ appeals: visibleAppeals });
 });
 
 app.post('/api/admin/appeals/:id/resolve', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const { status, adminResponse } = req.body; // 'approved' or 'rejected'
@@ -3200,12 +3353,16 @@ app.post('/api/admin/appeals/:id/resolve', async (req: Request, res: Response) =
 app.get('/api/admin/builds', async (req: Request, res: Response) => {
   const admin = await requireAdmin(req, res);
   if (!admin) return;
+  const callerIsSuper = isSuperAdminUser(admin);
+  const visibleBuilds = callerIsSuper
+    ? db.builds
+    : db.builds.filter((b) => !isSuperAdminEmail(b.userEmail));
 
-  return res.json({ builds: db.builds });
+  return res.json({ builds: visibleBuilds });
 });
 
 app.post('/api/admin/builds/:id/cancel', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const build = db.builds.find((b) => b.id === req.params.id);
@@ -3230,7 +3387,7 @@ app.post('/api/admin/builds/:id/cancel', async (req: Request, res: Response) => 
 });
 
 app.post('/api/admin/builds/:id/retry', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const build = db.builds.find((b) => b.id === req.params.id);
@@ -3266,7 +3423,7 @@ app.get('/api/admin/content', async (req: Request, res: Response) => {
 });
 
 app.put('/api/admin/content', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const incoming = req.body || {};
@@ -3301,7 +3458,7 @@ app.get('/api/admin/settings', async (req: Request, res: Response) => {
 });
 
 app.put('/api/admin/settings', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const incoming = req.body || {};
@@ -3324,12 +3481,16 @@ app.put('/api/admin/settings', async (req: Request, res: Response) => {
 app.get('/api/admin/announcements', async (req: Request, res: Response) => {
   const admin = await requireAdmin(req, res);
   if (!admin) return;
+  const callerIsSuper = isSuperAdminUser(admin);
+  const visible = callerIsSuper
+    ? db.announcements
+    : db.announcements.filter((a) => a.isActive !== false);
 
-  return res.json({ announcements: db.announcements });
+  return res.json({ announcements: visible });
 });
 
 app.post('/api/admin/announcements', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const { title, message, type, startDate, endDate, isActive, active } = req.body || {};
@@ -3354,7 +3515,7 @@ app.post('/api/admin/announcements', async (req: Request, res: Response) => {
 });
 
 app.delete('/api/admin/announcements/:id', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   db.announcements = db.announcements.filter((a) => a.id !== req.params.id);
@@ -3363,16 +3524,16 @@ app.delete('/api/admin/announcements/:id', async (req: Request, res: Response) =
   return res.json({ ok: true });
 });
 
-// 10. Security Dashboard
+// 10. Security Dashboard (SUPER_ADMIN only)
 app.get('/api/admin/security', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   return res.json({ events: db.securityEvents });
 });
 
 app.post('/api/admin/security/:id/resolve', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const event = db.securityEvents.find((e) => e.id === req.params.id);
@@ -3384,9 +3545,9 @@ app.post('/api/admin/security/:id/resolve', async (req: Request, res: Response) 
   return res.json({ ok: true, event });
 });
 
-// 11. Audit Logs (Append-only)
+// 11. Audit Logs (Append-only — SUPER_ADMIN only)
 app.get('/api/admin/audit-logs', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res);
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   return res.json({ auditLogs: db.auditLogs });
@@ -3482,6 +3643,7 @@ app.get('/api/admin/system-health', async (req: Request, res: Response) => {
 app.get('/api/admin/search', async (req: Request, res: Response) => {
   const admin = await requireAdmin(req, res);
   if (!admin) return;
+  const callerIsSuper = isSuperAdminUser(admin);
 
   const query = ((req.query.q as string) || '').toLowerCase().trim();
   if (!query) return res.json({ results: [] });
@@ -3490,6 +3652,7 @@ app.get('/api/admin/search', async (req: Request, res: Response) => {
 
   // Users
   db.users.forEach((u) => {
+    if (!callerIsSuper && isSuperAdminUser(u)) return;
     if (u.email.toLowerCase().includes(query) || u.name.toLowerCase().includes(query) || u.id.toLowerCase().includes(query)) {
       results.push({ type: 'User', id: u.id, title: u.name, subtitle: `${u.email} • Role: ${u.role} • Status: ${u.status || 'active'}` });
     }
@@ -3497,6 +3660,7 @@ app.get('/api/admin/search', async (req: Request, res: Response) => {
 
   // Apps
   db.projects.forEach((p) => {
+    if (!callerIsSuper && isSuperAdminEmail(p.userEmail)) return;
     if (
       p.appName.toLowerCase().includes(query) ||
       p.websiteUrl.toLowerCase().includes(query) ||
@@ -3515,6 +3679,7 @@ app.get('/api/admin/search', async (req: Request, res: Response) => {
 
   // Builds
   db.builds.forEach((b) => {
+    if (!callerIsSuper && isSuperAdminEmail(b.userEmail)) return;
     if (b.id.toLowerCase().includes(query) || b.appName.toLowerCase().includes(query)) {
       results.push({
         type: 'Build',
@@ -3527,6 +3692,7 @@ app.get('/api/admin/search', async (req: Request, res: Response) => {
 
   // Reports
   db.reports.forEach((r) => {
+    if (!callerIsSuper && (isSuperAdminEmail(r.reportedUserEmail) || isSuperAdminEmail(r.reporterEmail))) return;
     if (r.id.toLowerCase().includes(query) || r.appName.toLowerCase().includes(query) || r.reporterEmail.toLowerCase().includes(query)) {
       results.push({
         type: 'Report',

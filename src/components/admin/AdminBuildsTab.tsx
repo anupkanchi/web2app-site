@@ -20,10 +20,11 @@ import { downloadBuildArtifact } from '../../lib/packageDownloader';
 
 interface AdminBuildsTabProps {
   builds: BuildJob[];
+  isSuperAdmin?: boolean;
   onRefresh: () => void;
 }
 
-export const AdminBuildsTab: React.FC<AdminBuildsTabProps> = ({ builds, onRefresh }) => {
+export const AdminBuildsTab: React.FC<AdminBuildsTabProps> = ({ builds, isSuperAdmin = true, onRefresh }) => {
   const [statusFilter, setStatusFilter] = useState('all');
   const [selectedBuildForLogs, setSelectedBuildForLogs] = useState<BuildJob | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -221,7 +222,7 @@ export const AdminBuildsTab: React.FC<AdminBuildsTabProps> = ({ builds, onRefres
                           <Terminal className="w-3.5 h-3.5" />
                         </button>
 
-                        {b.status !== 'completed' && b.status !== 'failed' ? (
+                        {isSuperAdmin && b.status !== 'completed' && b.status !== 'failed' ? (
                           <button
                             onClick={() => handleCancel(b.id)}
                             disabled={cancelling}
@@ -232,7 +233,7 @@ export const AdminBuildsTab: React.FC<AdminBuildsTabProps> = ({ builds, onRefres
                           </button>
                         ) : null}
 
-                        {b.status === 'failed' && (
+                        {isSuperAdmin && b.status === 'failed' && (
                           <button
                             onClick={() => handleRetry(b.id)}
                             className="p-1.5 rounded-lg text-amber-400 hover:bg-amber-950/40 transition-colors"

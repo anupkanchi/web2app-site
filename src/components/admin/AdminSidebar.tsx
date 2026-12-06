@@ -88,24 +88,32 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
           badge: pendingAppealsCount > 0 ? pendingAppealsCount : undefined,
           badgeColor: 'bg-sky-500 text-white font-bold',
         },
-        { id: 'security' as AdminTab, label: 'Security Events', icon: Lock },
+        ...(isSuperAdmin
+          ? [{ id: 'security' as AdminTab, label: 'Security Events', icon: Lock }]
+          : []),
       ],
     },
     {
       group: 'Platform Services',
       items: [
         { id: 'builds' as AdminTab, label: 'Build Pipeline', icon: Cpu },
-        { id: 'content' as AdminTab, label: 'Website CMS', icon: FileText },
-        { id: 'announcements' as AdminTab, label: 'Announcements', icon: Megaphone },
-        { id: 'settings' as AdminTab, label: 'Platform Settings', icon: Settings },
+        ...(isSuperAdmin
+          ? [
+              { id: 'content' as AdminTab, label: 'Website CMS', icon: FileText },
+              { id: 'announcements' as AdminTab, label: 'Announcements', icon: Megaphone },
+              { id: 'settings' as AdminTab, label: 'Platform Settings', icon: Settings },
+            ]
+          : []),
       ],
     },
     {
       group: 'Governance & Logs',
       items: [
-        { id: 'audit' as AdminTab, label: 'Audit Logs', icon: History },
         ...(isSuperAdmin
-          ? [{ id: 'admins' as AdminTab, label: 'Administrator Accounts', icon: UserCheck }]
+          ? [
+              { id: 'audit' as AdminTab, label: 'Audit Logs', icon: History },
+              { id: 'admins' as AdminTab, label: 'Administrator Accounts', icon: UserCheck },
+            ]
           : []),
         { id: 'health' as AdminTab, label: 'System Health', icon: Activity },
       ],

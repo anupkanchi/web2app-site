@@ -96,12 +96,47 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
     return () => clearTimeout(t);
   }, [feedback]);
 
-  const isSuperAdmin = currentUser.role === 'super_admin';
+  const isSuperAdmin =
+    currentUser.role === 'super_admin' &&
+    (currentUser.email || '').trim().toLowerCase() === 'anupkanchi@gmail.com';
+  const currentEmail = (currentUser.email || '').trim().toLowerCase();
+
+  const isSuperAdminRecord = (email?: string | null, role?: string | null): boolean => {
+    return role === 'super_admin' || (typeof email === 'string' && email.trim().toLowerCase() === 'anupkanchi@gmail.com');
+  };
+
+  const isOwnUser = (target: { id?: string; email?: string } | null | undefined): boolean => {
+    if (!target) return false;
+    if (currentUser.id && target.id === currentUser.id) return true;
+    if (currentEmail && target.email && target.email.trim().toLowerCase() === currentEmail) return true;
+    return false;
+  };
+
+  const isOwnApp = (app: AppProject | null | undefined): boolean => {
+    if (!app) return false;
+    if (currentUser.id && app.userId === currentUser.id) return true;
+    if (currentEmail && app.userEmail && app.userEmail.trim().toLowerCase() === currentEmail) return true;
+    return false;
+  };
+
+  const isOwnEntry = (entry: DirectoryEntry): boolean => {
+    if (isOwnUser(entry.user) || isOwnApp(entry.app)) return true;
+    if (currentUser.id && entry.userId === currentUser.id) return true;
+    if (currentEmail && entry.userEmail && entry.userEmail.trim().toLowerCase() === currentEmail) return true;
+    return false;
+  };
 
   const entries = useMemo<DirectoryEntry[]>(() => {
+    const visibleUsers = isSuperAdmin
+      ? users
+      : users.filter((u) => !isSuperAdminRecord(u.email, u.role));
+    const visibleApps = isSuperAdmin
+      ? apps
+      : apps.filter((a) => !isSuperAdminRecord(a.userEmail, null));
+
     const userById = new Map<string, AdminUserRow>();
     const userByEmail = new Map<string, AdminUserRow>();
-    for (const u of users) {
+    for (const u of visibleUsers) {
       userById.set(u.id, u);
       if (u.email) userByEmail.set(u.email.toLowerCase(), u);
     }
@@ -117,7 +152,7 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
     const rows: DirectoryEntry[] = [];
     const usersWithApps = new Set<string>();
 
-    for (const app of apps) {
+    for (const app of visibleApps) {
       const owner = resolveOwner(app);
       if (owner) usersWithApps.add(owner.id);
       rows.push({
@@ -130,8 +165,8 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
       });
     }
 
-    // Also include registered users who currently have 0 apps so admins can warn/delete them too
-    for (const u of users) {
+    // Also include registered users who currently have 0 apps
+    for (const u of visibleUsers) {
       if (!usersWithApps.has(u.id)) {
         rows.push({
           key: `user_${u.id}`,
@@ -151,17 +186,17 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
         r.userName.toLowerCase().includes(q) ||
         (r.app && r.app.appName.toLowerCase().includes(q))
     );
-  }, [users, apps, search]);
+  }, [users, apps, search, isSuperAdmin]);
 
+  const canWarnUser = isSuperAdmin;
   const canDeleteUser = (target: AdminUserRow | null): boolean => {
-    if (!target) return false;
-    if (target.id === currentUser.id) return false;
+    if (!isSuperAdmin || !target) return false;
+    if (isOwnUser(target)) return false;
     if (target.role === 'super_admin') return false;
-    if (target.role === 'admin' && !isSuperAdmin) return false;
-    return currentUser.role === 'super_admin' || currentUser.role === 'admin';
+    return true;
   };
 
-  const canDeleteApp = currentUser.role === 'super_admin' || currentUser.role === 'admin';
+  const canDeleteApp = isSuperAdmin;
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
@@ -279,7 +314,9 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
                     </td>
                   </tr>
                 ) : (
-                  entries.map((entry) => (
+                  entries.map((entry) => {
+                    const ownEntry = isOwnEntry(entry);
+                    return (
                     <tr
                       key={entry.key}
                       className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors"
@@ -290,9 +327,16 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
                           <div className="w-8 h-8 rounded-full bg-indigo-100 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 flex items-center justify-center font-bold text-xs uppercase shrink-0">
                             {entry.userName.charAt(0) || <UserIcon className="w-3.5 h-3.5" />}
                           </div>
-                          <span className="font-semibold text-slate-900 dark:text-white">
-                            {entry.userName}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-semibold text-slate-900 dark:text-white">
+                              {entry.userName}
+                            </span>
+                            {ownEntry && (
+                              <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                                (You)
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </td>
 
@@ -359,7 +403,7 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
                             </>
                           )}
 
-                          {entry.user && (
+                          {entry.user && canWarnUser && !ownEntry && (
                             <button
                               type="button"
                               onClick={() =>
@@ -379,7 +423,7 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
                             </button>
                           )}
 
-                          {entry.app && canDeleteApp && (
+                          {entry.app && canDeleteApp && !ownEntry && (
                             <button
                               type="button"
                               onClick={() => {
@@ -399,7 +443,7 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
                             </button>
                           )}
 
-                          {canDeleteUser(entry.user) && (
+                          {canDeleteUser(entry.user) && !ownEntry && (
                             <button
                               type="button"
                               onClick={() => {
@@ -421,7 +465,8 @@ export const AdminOverviewDashboard: React.FC<AdminOverviewDashboardProps> = ({
                         </div>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>

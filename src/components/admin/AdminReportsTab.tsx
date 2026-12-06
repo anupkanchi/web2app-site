@@ -18,6 +18,7 @@ import { api } from '../../lib/api';
 interface AdminReportsTabProps {
   reports: ReportItem[];
   appeals: AppAppeal[];
+  isSuperAdmin?: boolean;
   initialSubTab?: 'reports' | 'appeals';
   onRefresh: () => void;
 }
@@ -25,6 +26,7 @@ interface AdminReportsTabProps {
 export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({
   reports,
   appeals,
+  isSuperAdmin = true,
   initialSubTab = 'reports',
   onRefresh,
 }) => {
@@ -233,15 +235,19 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({
                         </td>
 
                         <td className="px-4 py-3 text-right">
-                          <button
-                            onClick={() => {
-                              setSelectedReport(rep);
-                              setResolutionNote(rep.resolutionNote || '');
-                            }}
-                            className="px-3 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-750 text-slate-200 border border-slate-700 transition-colors"
-                          >
-                            Manage
-                          </button>
+                          {isSuperAdmin ? (
+                            <button
+                              onClick={() => {
+                                setSelectedReport(rep);
+                                setResolutionNote(rep.resolutionNote || '');
+                              }}
+                              className="px-3 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-750 text-slate-200 border border-slate-700 transition-colors"
+                            >
+                              Manage
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-500 italic">View only</span>
+                          )}
                         </td>
                       </tr>
                     ))
@@ -316,16 +322,20 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({
                         </td>
 
                         <td className="px-4 py-3 text-right">
-                          <button
-                            onClick={() => {
-                              setSelectedAppeal(appeal);
-                              setAppealResponse(appeal.adminResponse || '');
-                              setAppealError(null);
-                            }}
-                            className="px-3 py-1 rounded-lg text-xs font-semibold bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 transition-colors"
-                          >
-                            Review Appeal
-                          </button>
+                          {isSuperAdmin ? (
+                            <button
+                              onClick={() => {
+                                setSelectedAppeal(appeal);
+                                setAppealResponse(appeal.adminResponse || '');
+                                setAppealError(null);
+                              }}
+                              className="px-3 py-1 rounded-lg text-xs font-semibold bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 transition-colors"
+                            >
+                              Review Appeal
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-500 italic">View only</span>
+                          )}
                         </td>
                       </tr>
                     ))

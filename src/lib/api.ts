@@ -538,6 +538,32 @@ async function ensureVerifiedFirebaseUser(): Promise<FirebaseUser> {
   return fbUser;
 }
 
+function isSuperAdminEmail(email?: string | null): boolean {
+  return typeof email === 'string' && email.trim().toLowerCase() === SUPER_ADMIN_EMAIL;
+}
+
+function isCurrentSuperAdmin(): boolean {
+  const fbEmail = auth.currentUser?.email;
+  const cached = getCachedUser();
+  if (isSuperAdminEmail(fbEmail) && auth.currentUser?.emailVerified) return true;
+  if (cached && cached.role === 'super_admin' && isSuperAdminEmail(cached.email)) return true;
+  return false;
+}
+
+async function ensureSuperAdmin(actionDescription = 'perform this administrative change'): Promise<FirebaseUser> {
+  const fbUser = await ensureVerifiedFirebaseUser();
+  const cached = getCachedUser();
+  const ok =
+    isSuperAdminEmail(fbUser.email) ||
+    (cached?.role === 'super_admin' && isSuperAdminEmail(cached.email));
+  if (!ok) {
+    throw new Error(
+      `Only the Super Admin (${SUPER_ADMIN_EMAIL}) can ${actionDescription}.`
+    );
+  }
+  return fbUser;
+}
+
 function mapFirebaseAuthError(err: any, fallback: string): Error {
   const code = String(err?.code || '');
   const message = String(err?.message || '');
@@ -572,7 +598,19 @@ function mapFirebaseAuthError(err: any, fallback: string): Error {
     return new Error('Google sign-in window was closed before completing authentication.');
   }
   if (code === 'auth/unauthorized-domain') {
-    return new Error('This domain is not authorized for Google Sign-In in Firebase Authentication.');
+    const currentHost =
+      typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : 'this domain';
+    const authErr = new Error(
+      `Domain "${currentHost}" is not authorized for Google Sign-In in Firebase Authentication.`
+    ) as Error & {
+      code?: string;
+      unauthorizedDomain?: string;
+      settingsUrl?: string;
+    };
+    authErr.code = 'auth/unauthorized-domain';
+    authErr.unauthorizedDomain = currentHost;
+    authErr.settingsUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+    return authErr;
   }
   return new Error(message || fallback);
 }
@@ -725,6 +763,47 @@ export const api = {
   // -------------------------------------------------------------
   getFirebaseConfig() {
     return firebaseConfig;
+  },
+
+  async checkAuthorizedDomain(): Promise<{
+    authorized: boolean;
+    hostname: string;
+    authorizedDomains: string[];
+    settingsUrl: string;
+  }> {
+    const hostname =
+      typeof window !== 'undefined' && window.location?.hostname ? window.location.hostname : '';
+    const settingsUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
+    if (!hostname) {
+      return { authorized: true, hostname: '', authorizedDomains: [], settingsUrl };
+    }
+    try {
+      const res = await fetch(
+        `https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${encodeURIComponent(
+          firebaseConfig.apiKey
+        )}`
+      );
+      if (!res.ok) {
+        return { authorized: true, hostname, authorizedDomains: [], settingsUrl };
+      }
+      const data = await res.json();
+      const domains: string[] = Array.isArray(data?.authorizedDomains) ? data.authorizedDomains : [];
+      const ipRegex = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/;
+      const matched = domains.some((expected) => {
+        if (!expected || typeof expected !== 'string') return false;
+        if (ipRegex.test(expected)) return hostname.toLowerCase() === expected.toLowerCase();
+        const escaped = expected.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`^(.+\\.${escaped}|${escaped})$`, 'i').test(hostname);
+      });
+      return {
+        authorized: matched,
+        hostname,
+        authorizedDomains: domains,
+        settingsUrl,
+      };
+    } catch {
+      return { authorized: true, hostname, authorizedDomains: [], settingsUrl };
+    }
   },
 
   async testDatabaseConnection() {
@@ -1648,18 +1727,35 @@ export const api = {
   // -------------------------------------------------------------
   async getAdminDashboard(): Promise<AdminStats> {
     await ensureVerifiedFirebaseUser();
+    const superAdmin = isCurrentSuperAdmin();
     try {
       const [usersSnap, projSnap, buildsSnap, reportsSnap] = await Promise.all([
-        getDocs(query(collection(db, 'users'), limit(500))),
-        getDocs(query(collection(db, 'projects'), limit(500))),
-        getDocs(query(collection(db, 'builds'), limit(500))),
-        getDocs(query(collection(db, 'reports'), limit(300))),
+        superAdmin
+          ? getDocs(query(collection(db, 'users'), limit(500)))
+          : getDocs(query(collection(db, 'users'), where('role', 'in', ['user', 'moderator', 'admin']), limit(500))),
+        superAdmin
+          ? getDocs(query(collection(db, 'projects'), limit(500)))
+          : getDocs(query(collection(db, 'projects'), where('userEmail', '!=', SUPER_ADMIN_EMAIL), limit(500))),
+        superAdmin
+          ? getDocs(query(collection(db, 'builds'), limit(500)))
+          : getDocs(query(collection(db, 'builds'), where('userEmail', '!=', SUPER_ADMIN_EMAIL), limit(500))),
+        superAdmin
+          ? getDocs(query(collection(db, 'reports'), limit(300)))
+          : getDocs(query(collection(db, 'reports'), where('reportedUserEmail', '!=', SUPER_ADMIN_EMAIL), limit(300))),
       ]);
 
-      const users = usersSnap.docs.map((d) => mapUserDoc(d.id, d.data()));
-      const projects = projSnap.docs.map((d) => mapProjectDoc(d.id, d.data()));
-      const builds = buildsSnap.docs.map((d) => mapBuildDoc(d.id, d.data()));
-      const reports = reportsSnap.docs.map((d) => mapReportDoc(d.id, d.data()));
+      const users = usersSnap.docs
+        .map((d) => mapUserDoc(d.id, d.data()))
+        .filter((u) => superAdmin || (u.role !== 'super_admin' && !isSuperAdminEmail(u.email)));
+      const projects = projSnap.docs
+        .map((d) => mapProjectDoc(d.id, d.data()))
+        .filter((p) => superAdmin || !isSuperAdminEmail(p.userEmail));
+      const builds = buildsSnap.docs
+        .map((d) => mapBuildDoc(d.id, d.data()))
+        .filter((b) => superAdmin || !isSuperAdminEmail(b.userEmail));
+      const reports = reportsSnap.docs
+        .map((d) => mapReportDoc(d.id, d.data()))
+        .filter((r) => superAdmin || (!isSuperAdminEmail(r.reportedUserEmail) && !isSuperAdminEmail(r.reporterEmail)));
 
       const dayAgo = Date.now() - 24 * 3600 * 1000;
       const completedBuilds = builds.filter((b) => b.status === 'completed').length;
@@ -1696,22 +1792,33 @@ export const api = {
 
   async getAdminUsers(): Promise<(UserProfile & { appCount: number; buildCount: number })[]> {
     await ensureVerifiedFirebaseUser();
+    const superAdmin = isCurrentSuperAdmin();
     try {
       const [usersSnap, projSnap, buildsSnap] = await Promise.all([
-        getDocs(query(collection(db, 'users'), limit(300))),
-        getDocs(query(collection(db, 'projects'), limit(500))),
-        getDocs(query(collection(db, 'builds'), limit(500))),
+        superAdmin
+          ? getDocs(query(collection(db, 'users'), limit(300)))
+          : getDocs(query(collection(db, 'users'), where('role', 'in', ['user', 'moderator', 'admin']), limit(300))),
+        superAdmin
+          ? getDocs(query(collection(db, 'projects'), limit(500)))
+          : getDocs(query(collection(db, 'projects'), where('userEmail', '!=', SUPER_ADMIN_EMAIL), limit(500))),
+        superAdmin
+          ? getDocs(query(collection(db, 'builds'), limit(500)))
+          : getDocs(query(collection(db, 'builds'), where('userEmail', '!=', SUPER_ADMIN_EMAIL), limit(500))),
       ]);
 
       const appCounts = new Map<string, number>();
       projSnap.forEach((d) => {
-        const uid = String(d.data()?.userId || '');
+        const data = d.data();
+        if (!superAdmin && isSuperAdminEmail(data?.userEmail)) return;
+        const uid = String(data?.userId || '');
         if (uid) appCounts.set(uid, (appCounts.get(uid) || 0) + 1);
       });
 
       const buildCounts = new Map<string, number>();
       buildsSnap.forEach((d) => {
-        const uid = String(d.data()?.userId || '');
+        const data = d.data();
+        if (!superAdmin && isSuperAdminEmail(data?.userEmail)) return;
+        const uid = String(data?.userId || '');
         if (uid) buildCounts.set(uid, (buildCounts.get(uid) || 0) + 1);
       });
 
@@ -1724,6 +1831,7 @@ export const api = {
             buildCount: buildCounts.get(u.id) || 0,
           };
         })
+        .filter((u) => superAdmin || (u.role !== 'super_admin' && !isSuperAdminEmail(u.email)))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, 'users');
@@ -1736,14 +1844,14 @@ export const api = {
     role: string;
     plan: string;
   }): Promise<UserProfile> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('create or provision user accounts');
     const cleanEmail = user.email.trim().toLowerCase();
     const userId = cleanId('usr');
     const payload = stripUndefinedDeep({
       id: userId,
       name: user.name.trim().slice(0, 120),
       email: cleanEmail.slice(0, 320),
-      role: (['user', 'moderator', 'admin', 'super_admin'].includes(user.role)
+      role: (['user', 'moderator', 'admin'].includes(user.role)
         ? user.role
         : 'user') as UserRole,
       plan: (['free', 'pro', 'business'].includes(user.plan) ? user.plan : 'free') as UserProfile['plan'],
@@ -1771,7 +1879,7 @@ export const api = {
   },
 
   async updateAdminUserStatus(userId: string, status: string, reason?: string): Promise<void> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('modify user account status');
     const path = `users/${userId}`;
     try {
       const snap = await getDoc(doc(db, 'users', userId));
@@ -1802,7 +1910,7 @@ export const api = {
   },
 
   async deleteAdminUser(userId: string, reason?: string): Promise<void> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('delete user or admin accounts');
     const path = `users/${userId}`;
     try {
       const userSnap = await getDoc(doc(db, 'users', userId));
@@ -1835,7 +1943,7 @@ export const api = {
   },
 
   async addUserInternalNote(userId: string, note: string): Promise<InternalAdminNote[]> {
-    const fbUser = await ensureVerifiedFirebaseUser();
+    const fbUser = await ensureSuperAdmin('add internal notes to accounts');
     const path = `users/${userId}`;
     try {
       const snap = await getDoc(doc(db, 'users', userId));
@@ -1872,7 +1980,7 @@ export const api = {
       appName?: string;
     }
   ): Promise<UserWarning> {
-    const fbUser = await ensureVerifiedFirebaseUser();
+    const fbUser = await ensureSuperAdmin('send popup warnings to users');
     const warnId = cleanId('warn');
     const path = `userWarnings/${warnId}`;
     try {
@@ -1920,11 +2028,16 @@ export const api = {
 
   async getAdminApps(): Promise<AppProject[]> {
     await ensureVerifiedFirebaseUser();
+    const superAdmin = isCurrentSuperAdmin();
     const path = 'projects';
     try {
-      const snap = await getDocs(query(collection(db, path), limit(300)));
+      const q = superAdmin
+        ? query(collection(db, path), limit(300))
+        : query(collection(db, path), where('userEmail', '!=', SUPER_ADMIN_EMAIL), limit(300));
+      const snap = await getDocs(q);
       return snap.docs
         .map((d) => mapProjectDoc(d.id, d.data()))
+        .filter((p) => superAdmin || !isSuperAdminEmail(p.userEmail))
         .sort((a, b) => new Date(b.lastModified).getTime() - new Date(a.lastModified).getTime());
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, path);
@@ -1938,7 +2051,7 @@ export const api = {
     reason?: string,
     note?: string
   ): Promise<AppProject> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('moderate or change application review status');
     const path = `projects/${id}`;
     const statusMap: Record<typeof action, AppProject['reviewStatus']> = {
       approve: 'approved',
@@ -1998,7 +2111,7 @@ export const api = {
   },
 
   async adminDeleteApp(id: string, reason?: string): Promise<void> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('delete applications');
     const path = `projects/${id}`;
     try {
       const snap = await getDoc(doc(db, 'projects', id));
@@ -2011,7 +2124,7 @@ export const api = {
   },
 
   async addAppInternalNote(id: string, note: string): Promise<void> {
-    const fbUser = await ensureVerifiedFirebaseUser();
+    const fbUser = await ensureSuperAdmin('add internal notes to applications');
     const path = `projects/${id}`;
     try {
       const snap = await getDoc(doc(db, 'projects', id));
@@ -2038,11 +2151,16 @@ export const api = {
 
   async getAdminReports(): Promise<ReportItem[]> {
     await ensureVerifiedFirebaseUser();
+    const superAdmin = isCurrentSuperAdmin();
     const path = 'reports';
     try {
-      const snap = await getDocs(query(collection(db, path), limit(200)));
+      const q = superAdmin
+        ? query(collection(db, path), limit(200))
+        : query(collection(db, path), where('reportedUserEmail', '!=', SUPER_ADMIN_EMAIL), limit(200));
+      const snap = await getDocs(q);
       return snap.docs
         .map((d) => mapReportDoc(d.id, d.data()))
+        .filter((r) => superAdmin || (!isSuperAdminEmail(r.reportedUserEmail) && !isSuperAdminEmail(r.reporterEmail)))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, path);
@@ -2054,7 +2172,7 @@ export const api = {
     status: ReportItem['status'],
     resolutionNote?: string
   ): Promise<ReportItem> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('modify report moderation status');
     const path = `reports/${id}`;
     try {
       await updateDoc(
@@ -2075,11 +2193,16 @@ export const api = {
 
   async getAdminAppeals(): Promise<AppAppeal[]> {
     await ensureVerifiedFirebaseUser();
+    const superAdmin = isCurrentSuperAdmin();
     const path = 'appeals';
     try {
-      const snap = await getDocs(query(collection(db, path), limit(200)));
+      const q = superAdmin
+        ? query(collection(db, path), limit(200))
+        : query(collection(db, path), where('userEmail', '!=', SUPER_ADMIN_EMAIL), limit(200));
+      const snap = await getDocs(q);
       return snap.docs
         .map((d) => mapAppealDoc(d.id, d.data()))
+        .filter((a) => superAdmin || !isSuperAdminEmail(a.userEmail))
         .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, path);
@@ -2091,7 +2214,7 @@ export const api = {
     status: 'approved' | 'rejected',
     adminResponse?: string
   ): Promise<AppAppeal> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('resolve developer appeals');
     const path = `appeals/${id}`;
     try {
       await updateDoc(
@@ -2119,11 +2242,16 @@ export const api = {
 
   async getAdminBuilds(): Promise<BuildJob[]> {
     await ensureVerifiedFirebaseUser();
+    const superAdmin = isCurrentSuperAdmin();
     const path = 'builds';
     try {
-      const snap = await getDocs(query(collection(db, path), limit(300)));
+      const q = superAdmin
+        ? query(collection(db, path), limit(300))
+        : query(collection(db, path), where('userEmail', '!=', SUPER_ADMIN_EMAIL), limit(300));
+      const snap = await getDocs(q);
       return snap.docs
         .map((d) => mapBuildDoc(d.id, d.data()))
+        .filter((b) => superAdmin || !isSuperAdminEmail(b.userEmail))
         .sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
     } catch (err) {
       handleFirestoreError(err, OperationType.LIST, path);
@@ -2131,7 +2259,7 @@ export const api = {
   },
 
   async cancelAdminBuild(id: string, reason?: string): Promise<void> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('cancel build jobs');
     const path = `builds/${id}`;
     try {
       await updateDoc(doc(db, 'builds', id), {
@@ -2147,7 +2275,7 @@ export const api = {
   },
 
   async retryAdminBuild(id: string): Promise<void> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('retry build jobs');
     const path = `builds/${id}`;
     try {
       await updateDoc(doc(db, 'builds', id), {
@@ -2180,7 +2308,7 @@ export const api = {
   },
 
   async updateAdminContent(content: Partial<WebsiteContent>): Promise<void> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('edit website CMS content');
     const path = 'platformConfig/content';
     try {
       const current = await this.getAdminContent();
@@ -2217,7 +2345,7 @@ export const api = {
   },
 
   async updateAdminSettings(settings: Partial<PlatformSettings>): Promise<void> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('modify platform settings');
     const path = 'platformConfig/settings';
     try {
       const current = await this.getAdminSettings();
@@ -2238,9 +2366,13 @@ export const api = {
 
   async getAdminAnnouncements(): Promise<Announcement[]> {
     await ensureVerifiedFirebaseUser();
+    const superAdmin = isCurrentSuperAdmin();
     const path = 'announcements';
     try {
-      const snap = await getDocs(query(collection(db, path), limit(50)));
+      const q = superAdmin
+        ? query(collection(db, path), limit(50))
+        : query(collection(db, path), where('isActive', '==', true), limit(50));
+      const snap = await getDocs(q);
       return snap.docs
         .map((d) => mapAnnouncementDoc(d.id, d.data()))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -2250,7 +2382,7 @@ export const api = {
   },
 
   async createAnnouncement(announcement: Partial<Announcement>): Promise<Announcement> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('create system announcements');
     const ancId = cleanId('anc');
     const path = `announcements/${ancId}`;
     const payload = stripUndefinedDeep({
@@ -2273,7 +2405,7 @@ export const api = {
   },
 
   async deleteAnnouncement(id: string): Promise<void> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('delete system announcements');
     const path = `announcements/${id}`;
     try {
       await deleteDoc(doc(db, 'announcements', id));
@@ -2285,6 +2417,7 @@ export const api = {
 
   async getAdminSecurityEvents(): Promise<SecurityEvent[]> {
     await ensureVerifiedFirebaseUser();
+    if (!isCurrentSuperAdmin()) return [];
     const path = 'securityEvents';
     try {
       const snap = await getDocs(query(collection(db, path), limit(100)));
@@ -2309,7 +2442,7 @@ export const api = {
   },
 
   async resolveSecurityEvent(id: string): Promise<void> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('resolve security events');
     const path = `securityEvents/${id}`;
     try {
       await updateDoc(doc(db, 'securityEvents', id), { resolved: true });
@@ -2321,6 +2454,7 @@ export const api = {
 
   async getAdminAuditLogs(): Promise<AuditLog[]> {
     await ensureVerifiedFirebaseUser();
+    if (!isCurrentSuperAdmin()) return [];
     const path = 'auditLogs';
     try {
       const snap = await getDocs(query(collection(db, path), limit(200)));
@@ -2333,7 +2467,7 @@ export const api = {
   },
 
   async getAdminAdmins(): Promise<UserProfile[]> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('view administrator governance accounts');
     const path = 'users';
     try {
       const snap = await getDocs(query(collection(db, path), limit(300)));
@@ -2351,7 +2485,7 @@ export const api = {
     email: string;
     role: string;
   }): Promise<UserProfile> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('grant administrator privileges');
     const cleanEmail = adminData.email.trim().toLowerCase();
     const role: UserRole = adminData.role === 'moderator' ? 'moderator' : 'admin';
 
@@ -2389,7 +2523,7 @@ export const api = {
   },
 
   async updateAdminAccount(id: string, updates: { role?: string; status?: string }): Promise<void> {
-    await ensureVerifiedFirebaseUser();
+    await ensureSuperAdmin('modify administrator accounts');
     const path = `users/${id}`;
     try {
       const snap = await getDoc(doc(db, 'users', id));
@@ -2488,10 +2622,15 @@ export const api = {
     const queryText = q.trim().toLowerCase();
     if (!queryText) return [];
     await ensureVerifiedFirebaseUser();
+    const superAdmin = isCurrentSuperAdmin();
 
     const [usersSnap, projSnap] = await Promise.all([
-      getDocs(query(collection(db, 'users'), limit(200))),
-      getDocs(query(collection(db, 'projects'), limit(200))),
+      superAdmin
+        ? getDocs(query(collection(db, 'users'), limit(200)))
+        : getDocs(query(collection(db, 'users'), where('role', 'in', ['user', 'moderator', 'admin']), limit(200))),
+      superAdmin
+        ? getDocs(query(collection(db, 'projects'), limit(200)))
+        : getDocs(query(collection(db, 'projects'), where('userEmail', '!=', SUPER_ADMIN_EMAIL), limit(200))),
     ]);
 
     const results: { type: string; id: string; title: string; subtitle: string }[] = [];
@@ -2500,18 +2639,22 @@ export const api = {
       const data = d.data();
       const name = String(data.name || '');
       const email = String(data.email || '');
+      const role = String(data.role || 'user');
+      if (!superAdmin && (role === 'super_admin' || isSuperAdminEmail(email))) return;
       if (name.toLowerCase().includes(queryText) || email.toLowerCase().includes(queryText)) {
         results.push({
           type: 'user',
           id: d.id,
           title: name || email,
-          subtitle: `${email} • ${data.role || 'user'}`,
+          subtitle: `${email} • ${role}`,
         });
       }
     });
 
     projSnap.forEach((d) => {
       const data = d.data();
+      const userEmail = String(data.userEmail || '');
+      if (!superAdmin && isSuperAdminEmail(userEmail)) return;
       const appName = String(data.appName || '');
       const url = String(data.websiteUrl || '');
       if (appName.toLowerCase().includes(queryText) || url.toLowerCase().includes(queryText)) {

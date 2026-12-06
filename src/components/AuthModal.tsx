@@ -14,6 +14,9 @@ import {
   RefreshCw,
   KeyRound,
   Send,
+  Copy,
+  Check,
+  ExternalLink,
 } from 'lucide-react';
 import { api } from '../lib/api';
 import { UserProfile } from '../types';
@@ -51,6 +54,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   // Resend cooldown timer
   const [cooldown, setCooldown] = useState(0);
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
+  const [authSettingsUrl, setAuthSettingsUrl] = useState<string>(
+    'https://console.firebase.google.com/project/housemate-d8be6/authentication/settings'
+  );
+  const [copiedDomain, setCopiedDomain] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
@@ -64,6 +72,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
       setSuccessMsg(null);
       setGoogleLoading(false);
       setLoading(false);
+      setCopiedDomain(false);
+
+      api.checkAuthorizedDomain().then((check) => {
+        setAuthSettingsUrl(check.settingsUrl);
+        if (!check.authorized && check.hostname) {
+          setUnauthorizedDomain(check.hostname);
+        } else {
+          setUnauthorizedDomain(null);
+        }
+      });
     }
   }, [isOpen, initialMode]);
 
@@ -94,9 +112,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         onClose();
       }
     } catch (err: any) {
+      if (err?.code === 'auth/unauthorized-domain') {
+        const host =
+          err?.unauthorizedDomain ||
+          (typeof window !== 'undefined' ? window.location.hostname : '') ||
+          'this domain';
+        setUnauthorizedDomain(host);
+        if (err?.settingsUrl) setAuthSettingsUrl(err.settingsUrl);
+      }
       setError(err?.message || 'Google sign-in could not be completed. Please try again.');
     } finally {
       setGoogleLoading(false);
+    }
+  };
+
+  const handleCopyDomain = async () => {
+    if (!unauthorizedDomain) return;
+    try {
+      await navigator.clipboard.writeText(unauthorizedDomain);
+      setCopiedDomain(true);
+      setTimeout(() => setCopiedDomain(false), 2000);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -362,6 +399,68 @@ export const AuthModal: React.FC<AuthModalProps> = ({
             <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 flex items-start gap-2.5 text-rose-700 dark:text-rose-300 text-xs">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span className="flex-1">{error}</span>
+            </div>
+          )}
+
+          {unauthorizedDomain && (mode === 'login' || mode === 'register' || mode === 'admin') && (
+            <div className="p-3.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 text-amber-950 dark:text-amber-200 text-xs space-y-2.5">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                <div className="space-y-1 flex-1 min-w-0">
+                  <p className="font-bold">Domain Authorization Required for Google Sign-In</p>
+                  <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
+                    Add this domain to Firebase Console &rarr; Authentication &rarr; Settings &rarr; Authorized domains:
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-800/70 rounded-lg px-2.5 py-1.5">
+                <code className="text-[11px] font-mono text-slate-800 dark:text-slate-100 truncate select-all">
+                  {unauthorizedDomain}
+                </code>
+                <button
+                  type="button"
+                  onClick={handleCopyDomain}
+                  className="px-2 py-1 rounded-md text-[11px] font-semibold bg-amber-100 dark:bg-amber-900/50 text-amber-900 dark:text-amber-200 hover:bg-amber-200 dark:hover:bg-amber-900 flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  {copiedDomain ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedDomain ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <a
+                  href={authSettingsUrl}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors"
+                >
+                  <span>Authorize in Firebase Console</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+
+                {unauthorizedDomain === '127.0.0.1' && typeof window !== 'undefined' && (
+                  <a
+                    href={`${window.location.protocol}//localhost${window.location.port ? `:${window.location.port}` : ''}${window.location.pathname}`}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100/60"
+                  >
+                    <span>Switch to localhost</span>
+                  </a>
+                )}
+
+                {unauthorizedDomain !== 'ais-pre-hzz7eehgtpquva4jx44djn-110327330419.asia-east1.run.app' &&
+                  unauthorizedDomain !== 'ais-dev-hzz7eehgtpquva4jx44djn-110327330419.asia-east1.run.app' && (
+                    <a
+                      href="https://ais-pre-hzz7eehgtpquva4jx44djn-110327330419.asia-east1.run.app"
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-white dark:bg-slate-800 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 hover:bg-amber-100/60"
+                    >
+                      <span>Open Authorized Preview URL</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+              </div>
             </div>
           )}
 

@@ -55,6 +55,33 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
   const [content, setContent] = useState<WebsiteContent | null>(null);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
 
+  const isSuperAdmin =
+    currentUser?.role === 'super_admin' &&
+    (currentUser?.email || '').trim().toLowerCase() === 'anupkanchi@gmail.com';
+
+  const SUPER_ADMIN_ONLY_TABS: AdminTab[] = [
+    'content',
+    'settings',
+    'announcements',
+    'security',
+    'audit',
+    'admins',
+  ];
+
+  const handleSelectTab = (tab: AdminTab) => {
+    if (!isSuperAdmin && SUPER_ADMIN_ONLY_TABS.includes(tab)) {
+      setActiveTab('overview');
+      return;
+    }
+    setActiveTab(tab);
+  };
+
+  useEffect(() => {
+    if (!isSuperAdmin && SUPER_ADMIN_ONLY_TABS.includes(activeTab)) {
+      setActiveTab('overview');
+    }
+  }, [isSuperAdmin, activeTab]);
+
   const loadAllAdminData = async () => {
     try {
       const [
@@ -76,8 +103,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
         api.getAdminBuilds().catch(() => []),
         api.getAdminReports().catch(() => []),
         api.getAdminAppeals().catch(() => []),
-        api.getAdminAuditLogs().catch(() => []),
-        api.getAdminSecurityEvents().catch(() => []),
+        isSuperAdmin ? api.getAdminAuditLogs().catch(() => []) : Promise.resolve([]),
+        isSuperAdmin ? api.getAdminSecurityEvents().catch(() => []) : Promise.resolve([]),
         api.getAdminSettings().catch(() => null),
         api.getAdminContent().catch(() => null),
         api.getAdminAnnouncements().catch(() => []),
@@ -106,14 +133,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
     loadAllAdminData();
     const interval = setInterval(loadAllAdminData, 15000);
     return () => clearInterval(interval);
-  }, [currentUser?.id]);
+  }, [currentUser?.id, isSuperAdmin]);
 
   const handleManualRefresh = () => {
     setRefreshing(true);
     loadAllAdminData();
   };
-
-  const isSuperAdmin = currentUser?.role === 'super_admin';
 
   const pendingReviewCount = projects.filter(
     (p) => p.reviewStatus === 'pending_review' || p.reviewStatus === 'changes_required'
@@ -133,7 +158,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
         onBackToApp={onBackToDashboard}
         onRefresh={handleManualRefresh}
         isRefreshing={refreshing}
-        onNavigateTab={(tab) => setActiveTab(tab)}
+        onNavigateTab={handleSelectTab}
         onToggleSidebar={() => setMobileSidebarOpen((v) => !v)}
       />
 
@@ -142,7 +167,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
         {/* Sidebar Nav */}
         <AdminSidebar
           activeTab={activeTab}
-          onSelectTab={(tab) => setActiveTab(tab)}
+          onSelectTab={handleSelectTab}
           pendingReviewCount={pendingReviewCount}
           openReportsCount={openReportsCount}
           pendingAppealsCount={pendingAppealsCount}
@@ -167,7 +192,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
                     projects={projects}
                     reports={reports}
                     auditLogs={auditLogs}
-                    onNavigateTab={(tab) => setActiveTab(tab)}
+                    isSuperAdmin={isSuperAdmin}
+                    onNavigateTab={handleSelectTab}
                   />
                 )}
 
@@ -176,6 +202,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
                     projects={projects}
                     onRefresh={handleManualRefresh}
                     focusedAppId={focusedReviewAppId}
+                    isSuperAdmin={isSuperAdmin}
+                    currentUserId={currentUser?.id}
+                    currentUserEmail={currentUser?.email}
                   />
                 )}
 
@@ -186,6 +215,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
                     isSuperAdmin={isSuperAdmin}
                     currentUserRole={currentUser?.role}
                     currentUserId={currentUser?.id}
+                    currentUserEmail={currentUser?.email}
                   />
                 )}
 
@@ -194,9 +224,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
                     apps={projects}
                     onRefresh={handleManualRefresh}
                     onPreviewApp={onPreviewApp}
+                    isSuperAdmin={isSuperAdmin}
+                    currentUserId={currentUser?.id}
+                    currentUserEmail={currentUser?.email}
                     onOpenReview={(app) => {
                       setFocusedReviewAppId(app.id);
-                      setActiveTab('review');
+                      handleSelectTab('review');
                     }}
                   />
                 )}
@@ -205,6 +238,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
                   <AdminReportsTab
                     reports={reports}
                     appeals={appeals}
+                    isSuperAdmin={isSuperAdmin}
                     initialSubTab={activeTab === 'appeals' ? 'appeals' : 'reports'}
                     onRefresh={handleManualRefresh}
                   />
@@ -213,45 +247,46 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
                 {activeTab === 'builds' && (
                   <AdminBuildsTab
                     builds={builds}
+                    isSuperAdmin={isSuperAdmin}
                     onRefresh={handleManualRefresh}
                   />
                 )}
 
-                {activeTab === 'content' && (
+                {activeTab === 'content' && isSuperAdmin && (
                   <AdminContentTab
                     content={content}
                     onRefresh={handleManualRefresh}
                   />
                 )}
 
-                {activeTab === 'settings' && (
+                {activeTab === 'settings' && isSuperAdmin && (
                   <AdminSettingsTab
                     settings={settings}
                     onRefresh={handleManualRefresh}
                   />
                 )}
 
-                {activeTab === 'announcements' && (
+                {activeTab === 'announcements' && isSuperAdmin && (
                   <AdminAnnouncementsTab
                     announcements={announcements}
                     onRefresh={handleManualRefresh}
                   />
                 )}
 
-                {activeTab === 'security' && (
+                {activeTab === 'security' && isSuperAdmin && (
                   <AdminSecurityTab
                     events={securityEvents}
                     onRefresh={handleManualRefresh}
                   />
                 )}
 
-                {activeTab === 'audit' && (
+                {activeTab === 'audit' && isSuperAdmin && (
                   <AdminAuditTab
                     auditLogs={auditLogs}
                   />
                 )}
 
-                {activeTab === 'admins' && (
+                {activeTab === 'admins' && isSuperAdmin && (
                   <AdminAdminsTab
                     currentUser={currentUser}
                     onRefresh={handleManualRefresh}

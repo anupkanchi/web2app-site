@@ -27,6 +27,7 @@ interface AdminUsersTabProps {
   isSuperAdmin?: boolean;
   currentUserRole?: string;
   currentUserId?: string;
+  currentUserEmail?: string;
 }
 
 export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
@@ -35,6 +36,7 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
   isSuperAdmin = true,
   currentUserRole = 'super_admin',
   currentUserId,
+  currentUserEmail,
 }) => {
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
@@ -85,11 +87,18 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
     return true;
   });
 
+  const currentEmail = (currentUserEmail || '').trim().toLowerCase();
+  const isOwnUser = (u: UserProfile) => {
+    if (currentUserId && u.id === currentUserId) return true;
+    if (currentEmail && u.email && u.email.trim().toLowerCase() === currentEmail) return true;
+    return false;
+  };
+
   const canDeleteUser = (u: UserProfile) => {
-    if (currentUserId && u.id === currentUserId) return false;
+    if (!isSuperAdmin) return false;
+    if (isOwnUser(u)) return false;
     if (u.role === 'super_admin') return false;
-    if (u.role === 'admin' && !isSuperAdmin) return false;
-    return isSuperAdmin || currentUserRole === 'admin';
+    return true;
   };
 
   const handleUpdateStatus = (user: UserProfile, newStatus: string) => {
@@ -183,13 +192,15 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
           </p>
         </div>
 
-        <button
-          onClick={() => setShowCreateModal(true)}
-          className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm flex items-center gap-1.5 transition-colors self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Provision User</span>
-        </button>
+        {isSuperAdmin && (
+          <button
+            onClick={() => setShowCreateModal(true)}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white shadow-sm flex items-center gap-1.5 transition-colors self-start sm:self-auto"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Provision User</span>
+          </button>
+        )}
       </div>
 
       {feedback && (
@@ -230,7 +241,7 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
             <option value="user">User</option>
             <option value="moderator">Moderator</option>
             <option value="admin">Admin</option>
-            <option value="super_admin">Super Admin</option>
+            {isSuperAdmin && <option value="super_admin">Super Admin</option>}
           </select>
 
           <select
@@ -270,7 +281,9 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredUsers.map((user) => (
+                filteredUsers.map((user) => {
+                  const ownUser = isOwnUser(user);
+                  return (
                   <tr key={user.id} className="hover:bg-slate-850/60 transition-colors">
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2.5">
@@ -278,7 +291,12 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
                           {user.name.charAt(0) || 'U'}
                         </div>
                         <div className="min-w-0">
-                          <div className="font-semibold text-white truncate max-w-[160px]">{user.name}</div>
+                          <div className="font-semibold text-white truncate max-w-[180px] flex items-center gap-1.5">
+                            <span className="truncate">{user.name}</span>
+                            {ownUser && (
+                              <span className="text-[10px] font-medium text-indigo-400 shrink-0">(You)</span>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
                             <span className="truncate max-w-[130px]">{user.email}</span>
                             {user.emailVerified !== false ? (
@@ -357,54 +375,61 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
                     </td>
 
                     <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <div className="flex items-center justify-end gap-1.5">
-                        <button
-                          onClick={() => setWarnTargetUser(user)}
-                          className="p-1.5 rounded-lg text-amber-400 hover:bg-amber-950/40 transition-colors"
-                          title="Send Warning Popup to User"
-                        >
-                          <AlertTriangle className="w-3.5 h-3.5" />
-                        </button>
-
-                        <button
-                          onClick={() => setSelectedUserForNote(user)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
-                          title="View / Add Internal Notes"
-                        >
-                          <FileText className="w-3.5 h-3.5" />
-                        </button>
-
-                        {(user.status || 'active') === 'active' ? (
+                      {ownUser ? (
+                        <span className="text-[11px] text-slate-500 italic">Your account</span>
+                      ) : !isSuperAdmin ? (
+                        <span className="text-[11px] text-slate-500 italic">View only</span>
+                      ) : (
+                        <div className="flex items-center justify-end gap-1.5">
                           <button
-                            onClick={() => handleUpdateStatus(user, 'suspended')}
+                            onClick={() => setWarnTargetUser(user)}
                             className="p-1.5 rounded-lg text-amber-400 hover:bg-amber-950/40 transition-colors"
-                            title="Suspend User"
+                            title="Send Warning Popup to User"
                           >
-                            <Lock className="w-3.5 h-3.5" />
+                            <AlertTriangle className="w-3.5 h-3.5" />
                           </button>
-                        ) : (
-                          <button
-                            onClick={() => handleUpdateStatus(user, 'active')}
-                            className="p-1.5 rounded-lg text-emerald-400 hover:bg-emerald-950/40 transition-colors"
-                            title="Reactivate User"
-                          >
-                            <Unlock className="w-3.5 h-3.5" />
-                          </button>
-                        )}
 
-                        {canDeleteUser(user) && (
                           <button
-                            onClick={() => handleDeleteUser(user)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
-                            title="Delete User Account"
+                            onClick={() => setSelectedUserForNote(user)}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
+                            title="View / Add Internal Notes"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <FileText className="w-3.5 h-3.5" />
                           </button>
-                        )}
-                      </div>
+
+                          {(user.status || 'active') === 'active' ? (
+                            <button
+                              onClick={() => handleUpdateStatus(user, 'suspended')}
+                              className="p-1.5 rounded-lg text-amber-400 hover:bg-amber-950/40 transition-colors"
+                              title="Suspend User"
+                            >
+                              <Lock className="w-3.5 h-3.5" />
+                            </button>
+                          ) : (
+                            <button
+                              onClick={() => handleUpdateStatus(user, 'active')}
+                              className="p-1.5 rounded-lg text-emerald-400 hover:bg-emerald-950/40 transition-colors"
+                              title="Reactivate User"
+                            >
+                              <Unlock className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+
+                          {canDeleteUser(user) && (
+                            <button
+                              onClick={() => handleDeleteUser(user)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
+                              title="Delete User Account"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

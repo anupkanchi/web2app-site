@@ -27,6 +27,9 @@ interface AdminReviewTabProps {
   projects: AppProject[];
   onRefresh: () => void;
   focusedAppId?: string | null;
+  isSuperAdmin?: boolean;
+  currentUserId?: string;
+  currentUserEmail?: string;
 }
 
 const REJECTION_CATEGORIES = [
@@ -44,7 +47,21 @@ const REJECTION_CATEGORIES = [
   'Other',
 ];
 
-export const AdminReviewTab: React.FC<AdminReviewTabProps> = ({ projects, onRefresh, focusedAppId }) => {
+export const AdminReviewTab: React.FC<AdminReviewTabProps> = ({
+  projects,
+  onRefresh,
+  focusedAppId,
+  isSuperAdmin = true,
+  currentUserId,
+  currentUserEmail,
+}) => {
+  const currentEmail = (currentUserEmail || '').trim().toLowerCase();
+  const isOwnApp = (app: AppProject): boolean => {
+    if (currentUserId && app.userId === currentUserId) return true;
+    if (currentEmail && app.userEmail && app.userEmail.trim().toLowerCase() === currentEmail) return true;
+    return false;
+  };
+
   const [localProjects, setLocalProjects] = useState<AppProject[]>(projects);
   const [filter, setFilter] = useState<'pending' | 'changes_required' | 'all'>(focusedAppId ? 'all' : 'pending');
   const [search, setSearch] = useState('');
@@ -371,7 +388,9 @@ export const AdminReviewTab: React.FC<AdminReviewTabProps> = ({ projects, onRefr
         </div>
       ) : (
         <div className="space-y-4">
-          {filteredApps.map((app) => (
+          {filteredApps.map((app) => {
+            const ownApp = isOwnApp(app);
+            return (
             <div
               key={app.id}
               id={`review-card-${app.id}`}
@@ -433,57 +452,69 @@ export const AdminReviewTab: React.FC<AdminReviewTabProps> = ({ projects, onRefr
 
                 {/* Primary Action Buttons */}
                 <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto shrink-0">
-                  {app.reviewStatus !== 'approved' ? (
-                    <button
-                      id={`approve-btn-${app.id}`}
-                      onClick={() => handleOpenApproveModal(app)}
-                      disabled={submitting}
-                      className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm flex items-center gap-1.5 transition-all active:scale-95 disabled:opacity-50"
-                      title="Approve for production builds"
-                    >
-                      {submitting ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                      )}
-                      <span>Approve</span>
-                    </button>
-                  ) : (
-                    <span className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-950/60 text-emerald-300 border border-emerald-800/50 flex items-center gap-1.5">
-                      <Check className="w-3.5 h-3.5" />
-                      <span>Approved</span>
+                  {ownApp ? (
+                    <span className="px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-800/80 text-slate-400 border border-slate-700">
+                      Own app (managed in My Apps)
                     </span>
+                  ) : !isSuperAdmin ? (
+                    <span className="px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-800/80 text-slate-400 border border-slate-700">
+                      Read-only (Super Admin only)
+                    </span>
+                  ) : (
+                    <>
+                      {app.reviewStatus !== 'approved' ? (
+                        <button
+                          id={`approve-btn-${app.id}`}
+                          onClick={() => handleOpenApproveModal(app)}
+                          disabled={submitting}
+                          className="px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm flex items-center gap-1.5 transition-all active:scale-95 disabled:opacity-50"
+                          title="Approve for production builds"
+                        >
+                          {submitting ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>Approve</span>
+                        </button>
+                      ) : (
+                        <span className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-emerald-950/60 text-emerald-300 border border-emerald-800/50 flex items-center gap-1.5">
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Approved</span>
+                        </span>
+                      )}
+
+                      <button
+                        id={`request-changes-btn-${app.id}`}
+                        onClick={() => handleOpenRequestChangesModal(app)}
+                        disabled={submitting}
+                        className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-750 text-slate-200 border border-slate-700 transition-colors flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 text-sky-400" />
+                        <span>Request Changes</span>
+                      </button>
+
+                      <button
+                        id={`reject-btn-${app.id}`}
+                        onClick={() => handleOpenRejectModal(app)}
+                        disabled={submitting}
+                        className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 transition-colors flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
+                      >
+                        <XCircle className="w-3.5 h-3.5" />
+                        <span>Reject</span>
+                      </button>
+
+                      <button
+                        id={`suspend-btn-${app.id}`}
+                        onClick={() => handleOpenSuspendModal(app)}
+                        disabled={submitting}
+                        className="p-1.5 rounded-xl text-slate-400 hover:text-rose-400 bg-slate-800 hover:bg-slate-750 transition-colors"
+                        title="Suspend Application"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                      </button>
+                    </>
                   )}
-
-                  <button
-                    id={`request-changes-btn-${app.id}`}
-                    onClick={() => handleOpenRequestChangesModal(app)}
-                    disabled={submitting}
-                    className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-750 text-slate-200 border border-slate-700 transition-colors flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5 text-sky-400" />
-                    <span>Request Changes</span>
-                  </button>
-
-                  <button
-                    id={`reject-btn-${app.id}`}
-                    onClick={() => handleOpenRejectModal(app)}
-                    disabled={submitting}
-                    className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 transition-colors flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
-                  >
-                    <XCircle className="w-3.5 h-3.5" />
-                    <span>Reject</span>
-                  </button>
-
-                  <button
-                    id={`suspend-btn-${app.id}`}
-                    onClick={() => handleOpenSuspendModal(app)}
-                    disabled={submitting}
-                    className="p-1.5 rounded-xl text-slate-400 hover:text-rose-400 bg-slate-800 hover:bg-slate-750 transition-colors"
-                    title="Suspend Application"
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                  </button>
                 </div>
               </div>
 
@@ -554,43 +585,46 @@ export const AdminReviewTab: React.FC<AdminReviewTabProps> = ({ projects, onRefr
               )}
 
               {/* Internal Notes & Quick Note Entry */}
-              <div className="pt-2 border-t border-slate-800/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs">
-                <div className="flex items-center gap-2 text-slate-400">
-                  <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Internal Notes:</span>
-                  {(!app.internalNotes || app.internalNotes.length === 0) && (
-                    <span className="text-slate-600 italic">No notes attached</span>
-                  )}
-                  {app.internalNotes && app.internalNotes.length > 0 && (
-                    <span className="text-slate-300 truncate max-w-sm font-medium">
-                      &quot;{app.internalNotes[0].note}&quot;
-                    </span>
-                  )}
-                </div>
+              {isSuperAdmin && !ownApp && (
+                <div className="pt-2 border-t border-slate-800/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2 text-slate-400">
+                    <MessageSquare className="w-3.5 h-3.5 text-slate-500" />
+                    <span>Internal Notes:</span>
+                    {(!app.internalNotes || app.internalNotes.length === 0) && (
+                      <span className="text-slate-600 italic">No notes attached</span>
+                    )}
+                    {app.internalNotes && app.internalNotes.length > 0 && (
+                      <span className="text-slate-300 truncate max-w-sm font-medium">
+                        &quot;{app.internalNotes[0].note}&quot;
+                      </span>
+                    )}
+                  </div>
 
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={internalNoteText[app.id] || ''}
-                    onChange={(e) =>
-                      setInternalNoteText((prev) => ({ ...prev, [app.id]: e.target.value }))
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') handleAddInternalNote(app.id);
-                    }}
-                    placeholder="Add private admin note..."
-                    className="px-2.5 py-1 text-xs bg-slate-950 border border-slate-800 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-amber-500 w-60"
-                  />
-                  <button
-                    onClick={() => handleAddInternalNote(app.id)}
-                    className="px-3 py-1 text-xs font-semibold bg-slate-800 hover:bg-slate-750 text-slate-200 rounded-lg transition-colors shrink-0"
-                  >
-                    Save
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={internalNoteText[app.id] || ''}
+                      onChange={(e) =>
+                        setInternalNoteText((prev) => ({ ...prev, [app.id]: e.target.value }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') handleAddInternalNote(app.id);
+                      }}
+                      placeholder="Add private admin note..."
+                      className="px-2.5 py-1 text-xs bg-slate-950 border border-slate-800 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:ring-1 focus:ring-amber-500 w-60"
+                    />
+                    <button
+                      onClick={() => handleAddInternalNote(app.id)}
+                      className="px-3 py-1 text-xs font-semibold bg-slate-800 hover:bg-slate-750 text-slate-200 rounded-lg transition-colors shrink-0"
+                    >
+                      Save
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

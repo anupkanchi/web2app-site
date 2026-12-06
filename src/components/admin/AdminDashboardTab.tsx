@@ -20,6 +20,7 @@ interface AdminDashboardTabProps {
   projects: AppProject[];
   reports: ReportItem[];
   auditLogs: AuditLog[];
+  isSuperAdmin?: boolean;
   onNavigateTab: (tab: any) => void;
 }
 
@@ -28,6 +29,7 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
   projects,
   reports,
   auditLogs,
+  isSuperAdmin = true,
   onNavigateTab,
 }) => {
   const pendingApps = projects.filter((p) => p.reviewStatus === 'pending_review' || p.reviewStatus === 'changes_required');
@@ -51,12 +53,14 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
             <ShieldAlert className="w-3.5 h-3.5" />
             <span>Review Queue ({pendingApps.length})</span>
           </button>
-          <button
-            onClick={() => onNavigateTab('settings')}
-            className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-750 text-slate-200 border border-slate-700 transition-colors"
-          >
-            Settings
-          </button>
+          {isSuperAdmin && (
+            <button
+              onClick={() => onNavigateTab('settings')}
+              className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-750 text-slate-200 border border-slate-700 transition-colors"
+            >
+              Settings
+            </button>
+          )}
         </div>
       </div>
 
@@ -154,9 +158,9 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
       </div>
 
       {/* Secondary Dashboard Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div className={`grid grid-cols-1 ${isSuperAdmin ? 'lg:grid-cols-3' : ''} gap-6`}>
         {/* Left 2 Cols: Pending Review Queue */}
-        <div className="lg:col-span-2 space-y-4">
+        <div className={`${isSuperAdmin ? 'lg:col-span-2' : ''} space-y-4`}>
           <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2">
@@ -247,51 +251,53 @@ export const AdminDashboardTab: React.FC<AdminDashboardTabProps> = ({
           </div>
         </div>
 
-        {/* Right 1 Col: Recent Audit Trail */}
-        <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2">
-                <Clock className="w-4 h-4 text-slate-400" />
-                <h3 className="text-sm font-bold text-white">Recent Audit Actions</h3>
-              </div>
-              <button
-                onClick={() => onNavigateTab('audit')}
-                className="text-xs text-slate-400 hover:text-white"
-              >
-                View all
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              {auditLogs.slice(0, 6).map((log) => (
-                <div key={log.id} className="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-amber-400 text-[11px] font-mono">
-                      {log.action}
-                    </span>
-                    <span className="text-[10px] text-slate-500">
-                      {new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                    </span>
-                  </div>
-                  <p className="text-slate-300 font-medium text-[11px] mt-1 truncate">
-                    {log.targetName}
-                  </p>
-                  <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500">
-                    <span className="truncate max-w-[140px]">{log.adminEmail}</span>
-                    <span className="font-mono">{log.ipAddress}</span>
-                  </div>
+        {/* Right 1 Col: Recent Audit Trail (Super Admin Only) */}
+        {isSuperAdmin && (
+          <div className="p-5 rounded-2xl bg-slate-900 border border-slate-800 flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between mb-4">
+                <div className="flex items-center gap-2">
+                  <Clock className="w-4 h-4 text-slate-400" />
+                  <h3 className="text-sm font-bold text-white">Recent Audit Actions</h3>
                 </div>
-              ))}
+                <button
+                  onClick={() => onNavigateTab('audit')}
+                  className="text-xs text-slate-400 hover:text-white"
+                >
+                  View all
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                {auditLogs.slice(0, 6).map((log) => (
+                  <div key={log.id} className="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-amber-400 text-[11px] font-mono">
+                        {log.action}
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        {new Date(log.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                    </div>
+                    <p className="text-slate-300 font-medium text-[11px] mt-1 truncate">
+                      {log.targetName}
+                    </p>
+                    <div className="mt-1 flex items-center justify-between text-[10px] text-slate-500">
+                      <span className="truncate max-w-[140px]">{log.adminEmail}</span>
+                      <span className="font-mono">{log.ipAddress}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="mt-4 pt-3 border-t border-slate-800 text-center">
+              <span className="text-[10px] text-slate-500 font-mono">
+                Immutable Append-Only Audit Engine v2.4
+              </span>
             </div>
           </div>
-
-          <div className="mt-4 pt-3 border-t border-slate-800 text-center">
-            <span className="text-[10px] text-slate-500 font-mono">
-              Immutable Append-Only Audit Engine v2.4
-            </span>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

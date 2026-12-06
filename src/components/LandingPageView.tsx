@@ -70,6 +70,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
       return;
     }
     setUrlError(null);
+    setPreviewValidation(null);
     setPreviewUrl(normalized);
     setPreviewAppName(deriveWebsiteName(normalized) || 'Web2App Preview');
     setPreviewing(true);
@@ -101,11 +102,28 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
     const tldPart = candidate.replace(/^https?:\/\//i, '').split('/')[0].split('.').pop() || '';
     if (tldPart.length < 2) return;
 
-    const timer = window.setTimeout(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setUrlError(null);
+      setPreviewValidation(null);
       setPreviewUrl(candidate);
       setPreviewAppName(deriveWebsiteName(candidate) || 'Web2App Preview');
+      try {
+        const res = await api.validateUrl(candidate);
+        if (!cancelled) {
+          setPreviewValidation(res);
+          if (res.siteName || res.title) {
+            setPreviewAppName(res.siteName || res.title || deriveWebsiteName(candidate) || 'Web2App Preview');
+          }
+        }
+      } catch {
+        if (!cancelled) setPreviewValidation(null);
+      }
     }, 650);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [quickUrl]);
 
   const handleQuickPreviewSubmit = (e: React.FormEvent) => {

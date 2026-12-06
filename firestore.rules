@@ -34,6 +34,10 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == uid;
     }
 
+    function isSuperAdminEmail(email) {
+      return email is string && email.lower() == 'anupkanchi@gmail.com';
+    }
+
     function isSuperAdmin() {
       return isVerifiedUser() &&
         request.auth.token.email is string &&
@@ -336,17 +340,21 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
-    // Users (PII isolated to owner & admin)
+    // Users (PII isolated to owner & super admin; regular admins cannot view Super Admin or edit any user/admin)
     match /users/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(userId) && (
+        isOwner(userId) ||
+        isSuperAdmin() ||
+        (isAdmin() && existing().role in ['user', 'moderator', 'admin'] && !isSuperAdminEmail(existing().email))
+      );
+      allow list: if isSuperAdmin() || (isAdmin() && resource.data.role in ['user', 'moderator', 'admin']);
       allow create: if isValidId(userId) &&
         isVerifiedUser() &&
         isValidUserProfile(incoming(), userId) &&
         incoming().createdAt == request.time &&
         incoming().lastLogin == request.time &&
         (
-          isAdmin() ||
+          isSuperAdmin() ||
           (
             request.auth.uid == userId &&
             incoming().email.lower() == request.auth.token.email.lower() &&
@@ -362,7 +370,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().lastLogin == request.time &&
         (
-          isAdmin() ||
+          isSuperAdmin() ||
           (
             isOwner(userId) &&
             incoming().role == existing().role &&
@@ -372,7 +380,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatarUrl', 'emailVerified', 'lastLogin'])
           )
         );
-      allow delete: if isValidId(userId) && isAdmin();
+      allow delete: if isValidId(userId) && isSuperAdmin();
     }
 
     // Non-PII SHA-256 Email Hash Directory (for app ownership transfer)
@@ -383,14 +391,18 @@ service cloud.firestore {
         isValidId(emailHash) &&
         isValidDirectoryEntry(incoming()) &&
         incoming().updatedAt == request.time &&
-        (isAdmin() || incoming().uid == request.auth.uid);
-      allow delete: if isValidId(emailHash) && isAdmin();
+        (isSuperAdmin() || incoming().uid == request.auth.uid);
+      allow delete: if isValidId(emailHash) && isSuperAdmin();
     }
 
-    // Admin Role Directory (Super Admin only)
+    // Admin Role Directory (Super Admin hidden from other admins; Super Admin only writes)
     match /admins/{userId} {
-      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(userId) && (
+        isOwner(userId) ||
+        isSuperAdmin() ||
+        (isAdmin() && existing().role in ['moderator', 'admin'] && !isSuperAdminEmail(existing().email))
+      );
+      allow list: if isSuperAdmin() || (isAdmin() && resource.data.role in ['moderator', 'admin']);
       allow create, update: if isValidId(userId) &&
         isSuperAdmin() &&
         isValidAdminMember(incoming(), userId) &&
@@ -398,10 +410,21 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isSuperAdmin();
     }
 
-    // Mobile App Projects (Cross-Device Cloud Storage)
+    // Mobile App Projects (Cross-Device Cloud Storage; Super Admin apps isolated & admin mutations Super-Admin only)
     match /projects/{projectId} {
-      allow get: if isValidId(projectId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(projectId) &&
+        isVerifiedUser() &&
+        (
+          existing().userId == request.auth.uid ||
+          isSuperAdmin() ||
+          (isAdmin() && !isSuperAdminEmail(existing().userEmail))
+        );
+      allow list: if isVerifiedUser() &&
+        (
+          resource.data.userId == request.auth.uid ||
+          isSuperAdmin() ||
+          (isAdmin() && resource.data.userEmail != 'anupkanchi@gmail.com')
+        );
       allow create: if isValidId(projectId) &&
         isVerifiedUser() &&
         isValidProject(incoming(), projectId) &&
@@ -416,7 +439,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().lastModified == request.time &&
         (
-          isAdmin() ||
+          isSuperAdmin() ||
           (
             existing().userId == request.auth.uid &&
             incoming().userId == existing().userId &&
@@ -435,13 +458,24 @@ service cloud.firestore {
             ])
           )
         );
-      allow delete: if isValidId(projectId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(projectId) && isVerifiedUser() && (existing().userId == request.auth.uid || isSuperAdmin());
     }
 
-    // Build Jobs (Linked to Projects + Terminal State Locked)
+    // Build Jobs (Linked to Projects + Terminal State Locked; Super Admin builds isolated & admin mutations Super-Admin only)
     match /builds/{buildId} {
-      allow get: if isValidId(buildId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(buildId) &&
+        isVerifiedUser() &&
+        (
+          existing().userId == request.auth.uid ||
+          isSuperAdmin() ||
+          (isAdmin() && !isSuperAdminEmail(existing().userEmail))
+        );
+      allow list: if isVerifiedUser() &&
+        (
+          resource.data.userId == request.auth.uid ||
+          isSuperAdmin() ||
+          (isAdmin() && resource.data.userEmail != 'anupkanchi@gmail.com')
+        );
       allow create: if isValidId(buildId) &&
         isVerifiedUser() &&
         isValidBuild(incoming(), buildId) &&
@@ -456,7 +490,7 @@ service cloud.firestore {
         incoming().projectId == existing().projectId &&
         incoming().startedAt == existing().startedAt &&
         (
-          isAdmin() ||
+          isSuperAdmin() ||
           (
             existing().userId == request.auth.uid &&
             incoming().userId == existing().userId &&
@@ -474,7 +508,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['userId', 'userEmail'])
           )
         );
-      allow delete: if isValidId(buildId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(buildId) && isVerifiedUser() && (existing().userId == request.auth.uid || isSuperAdmin());
     }
 
     // Non-PII QR Share Snapshots (Direct Single-Doc Get Without Login)
@@ -492,18 +526,18 @@ service cloud.firestore {
         existing().ownerId == request.auth.uid &&
         incoming().ownerId == existing().ownerId &&
         incoming().createdAt == existing().createdAt;
-      allow delete: if isValidId(shareId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(shareId) && isVerifiedUser() && (existing().ownerId == request.auth.uid || isSuperAdmin());
     }
 
     // User Notifications
     match /notifications/{notifId} {
-      allow get: if isValidId(notifId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(notifId) && isVerifiedUser() && (existing().userId == request.auth.uid || isSuperAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isSuperAdmin());
       allow create: if isValidId(notifId) &&
         isVerifiedUser() &&
         isValidNotification(incoming(), notifId) &&
         incoming().createdAt == request.time &&
-        (incoming().userId == request.auth.uid || isAdmin());
+        (incoming().userId == request.auth.uid || isSuperAdmin());
       allow update: if isValidId(notifId) &&
         isVerifiedUser() &&
         isValidNotification(incoming(), notifId) &&
@@ -511,18 +545,18 @@ service cloud.firestore {
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         (
-          isAdmin() ||
+          isSuperAdmin() ||
           (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
         );
-      allow delete: if isValidId(notifId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(notifId) && isVerifiedUser() && (existing().userId == request.auth.uid || isSuperAdmin());
     }
 
-    // Admin Account Warning Popups
+    // Admin Account Warning Popups (Super Admin writes only)
     match /userWarnings/{warningId} {
-      allow get: if isValidId(warningId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(warningId) && isVerifiedUser() && (existing().userId == request.auth.uid || isSuperAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isSuperAdmin());
       allow create: if isValidId(warningId) &&
-        isAdmin() &&
+        isSuperAdmin() &&
         isValidUserWarning(incoming(), warningId) &&
         incoming().createdAt == request.time;
       allow update: if isValidId(warningId) &&
@@ -532,7 +566,7 @@ service cloud.firestore {
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         (
-          isAdmin() ||
+          isSuperAdmin() ||
           (
             existing().userId == request.auth.uid &&
             !('acknowledgedAt' in existing()) &&
@@ -540,13 +574,24 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['acknowledgedAt'])
           )
         );
-      allow delete: if isValidId(warningId) && isAdmin();
+      allow delete: if isValidId(warningId) && isSuperAdmin();
     }
 
-    // Moderation Reports
+    // Moderation Reports (Super Admin excluded from admin reads; Super Admin only writes)
     match /reports/{reportId} {
-      allow get: if isValidId(reportId) && isVerifiedUser() && (existing().reporterUserId == request.auth.uid || isAdmin());
-      allow list: if isVerifiedUser() && (resource.data.reporterUserId == request.auth.uid || isAdmin());
+      allow get: if isValidId(reportId) &&
+        isVerifiedUser() &&
+        (
+          existing().reporterUserId == request.auth.uid ||
+          isSuperAdmin() ||
+          (isAdmin() && !isSuperAdminEmail(existing().reportedUserEmail) && !isSuperAdminEmail(existing().reporterEmail))
+        );
+      allow list: if isVerifiedUser() &&
+        (
+          resource.data.reporterUserId == request.auth.uid ||
+          isSuperAdmin() ||
+          (isAdmin() && resource.data.reportedUserEmail != 'anupkanchi@gmail.com')
+        );
       allow create: if isValidId(reportId) &&
         isVerifiedUser() &&
         isValidReport(incoming(), reportId) &&
@@ -555,17 +600,28 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         exists(/databases/$(database)/documents/projects/$(incoming().appId));
       allow update: if isValidId(reportId) &&
-        isAdmin() &&
+        isSuperAdmin() &&
         isValidReport(incoming(), reportId) &&
         incoming().id == existing().id &&
         incoming().createdAt == existing().createdAt;
-      allow delete: if isValidId(reportId) && isAdmin();
+      allow delete: if isValidId(reportId) && isSuperAdmin();
     }
 
-    // Developer Appeals
+    // Developer Appeals (Super Admin excluded from admin reads; Super Admin only writes)
     match /appeals/{appealId} {
-      allow get: if isValidId(appealId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
-      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow get: if isValidId(appealId) &&
+        isVerifiedUser() &&
+        (
+          existing().userId == request.auth.uid ||
+          isSuperAdmin() ||
+          (isAdmin() && !isSuperAdminEmail(existing().userEmail))
+        );
+      allow list: if isVerifiedUser() &&
+        (
+          resource.data.userId == request.auth.uid ||
+          isSuperAdmin() ||
+          (isAdmin() && resource.data.userEmail != 'anupkanchi@gmail.com')
+        );
       allow create: if isValidId(appealId) &&
         isVerifiedUser() &&
         isValidAppeal(incoming(), appealId) &&
@@ -574,58 +630,58 @@ service cloud.firestore {
         incoming().submittedAt == request.time &&
         exists(/databases/$(database)/documents/projects/$(incoming().appId));
       allow update: if isValidId(appealId) &&
-        isAdmin() &&
+        isSuperAdmin() &&
         isValidAppeal(incoming(), appealId) &&
         incoming().id == existing().id &&
         incoming().submittedAt == existing().submittedAt;
-      allow delete: if isValidId(appealId) && isAdmin();
+      allow delete: if isValidId(appealId) && isSuperAdmin();
     }
 
-    // Public Announcements (Admin-Write Only)
+    // Public Announcements (Super Admin Write Only)
     match /announcements/{announcementId} {
-      allow get, list: if resource.data.isActive == true || isAdmin();
+      allow get, list: if resource.data.isActive == true || isSuperAdmin();
       allow create: if isValidId(announcementId) &&
-        isAdmin() &&
+        isSuperAdmin() &&
         isValidAnnouncement(incoming(), announcementId) &&
         incoming().createdAt == request.time;
       allow update: if isValidId(announcementId) &&
-        isAdmin() &&
+        isSuperAdmin() &&
         isValidAnnouncement(incoming(), announcementId) &&
         incoming().createdAt == existing().createdAt;
-      allow delete: if isValidId(announcementId) && isAdmin();
+      allow delete: if isValidId(announcementId) && isSuperAdmin();
     }
 
-    // Public Platform Settings & Website CMS Content (Admin-Write Only)
+    // Public Platform Settings & Website CMS Content (Super Admin Write Only)
     match /platformConfig/{docId} {
       allow get, list: if docId in ['settings', 'content'];
-      allow create, update: if isAdmin() &&
+      allow create, update: if isSuperAdmin() &&
         isValidPlatformConfig(incoming(), docId) &&
         incoming().updatedAt == request.time;
-      allow delete: if isAdmin();
+      allow delete: if isSuperAdmin();
     }
 
-    // Admin Audit Logs
+    // Admin Audit Logs (Super Admin Only — prevents regular admins from viewing Super Admin activity)
     match /auditLogs/{logId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isSuperAdmin();
       allow create: if isValidId(logId) &&
-        isAdmin() &&
+        isSuperAdmin() &&
         isValidAuditLog(incoming(), logId) &&
         incoming().timestamp == request.time;
       allow update, delete: if false;
     }
 
-    // Admin Security Events
+    // Admin Security Events (Super Admin Only)
     match /securityEvents/{eventId} {
-      allow get, list: if isAdmin();
+      allow get, list: if isSuperAdmin();
       allow create: if isValidId(eventId) &&
-        isAdmin() &&
+        isSuperAdmin() &&
         isValidSecurityEvent(incoming(), eventId) &&
         incoming().timestamp == request.time;
       allow update: if isValidId(eventId) &&
-        isAdmin() &&
+        isSuperAdmin() &&
         isValidSecurityEvent(incoming(), eventId) &&
         incoming().timestamp == existing().timestamp;
-      allow delete: if isValidId(eventId) && isAdmin();
+      allow delete: if isValidId(eventId) && isSuperAdmin();
     }
   }
 }
