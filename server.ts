@@ -22,6 +22,7 @@ import {
   WebsiteContent,
   SystemServiceHealth,
   AdminStats,
+  UserWarning,
 } from './src/types';
 
 // Supabase Connection
@@ -108,6 +109,7 @@ interface DbSchema {
   projects: AppProject[];
   builds: BuildJob[];
   notifications: NotificationItem[];
+  userWarnings: UserWarning[];
   reports: ReportItem[];
   appeals: AppAppeal[];
   auditLogs: AuditLog[];
@@ -310,6 +312,7 @@ const db: DbSchema = {
       createdAt: new Date(Date.now() - 30 * 24 * 3600 * 1000).toISOString(),
     },
   ],
+  userWarnings: [],
   reports: [],
   appeals: [],
   auditLogs: [
@@ -560,6 +563,49 @@ export function loadDb() {
               db.builds.push(loadedBuild);
             }
           });
+        }
+        if (Array.isArray(parsed.db.userWarnings)) {
+          db.userWarnings = parsed.db.userWarnings;
+        }
+        if (Array.isArray(parsed.db.notifications)) {
+          db.notifications = parsed.db.notifications;
+        }
+        if (Array.isArray(parsed.db.reports)) {
+          db.reports = parsed.db.reports;
+        }
+        if (Array.isArray(parsed.db.appeals)) {
+          db.appeals = parsed.db.appeals;
+        }
+        if (Array.isArray(parsed.db.auditLogs)) {
+          db.auditLogs = parsed.db.auditLogs;
+        }
+        if (Array.isArray(parsed.db.securityEvents)) {
+          db.securityEvents = parsed.db.securityEvents;
+        }
+        if (Array.isArray(parsed.db.announcements)) {
+          db.announcements = parsed.db.announcements;
+        }
+        if (parsed.db.platformSettings && typeof parsed.db.platformSettings === 'object') {
+          const ps = parsed.db.platformSettings;
+          db.platformSettings = {
+            ...db.platformSettings,
+            ...ps,
+            userSettings: { ...db.platformSettings.userSettings, ...(ps.userSettings || {}) },
+            buildSettings: { ...db.platformSettings.buildSettings, ...(ps.buildSettings || {}) },
+            uploadSettings: { ...db.platformSettings.uploadSettings, ...(ps.uploadSettings || {}) },
+            moderation: { ...db.platformSettings.moderation, ...(ps.moderation || {}) },
+            maintenanceMode: { ...db.platformSettings.maintenanceMode, ...(ps.maintenanceMode || {}) },
+          };
+        }
+        if (parsed.db.websiteContent && typeof parsed.db.websiteContent === 'object') {
+          const wc = parsed.db.websiteContent;
+          db.websiteContent = {
+            ...db.websiteContent,
+            ...wc,
+            homepage: { ...db.websiteContent.homepage, ...(wc.homepage || {}) },
+            about: { ...db.websiteContent.about, ...(wc.about || {}) },
+            contact: { ...db.websiteContent.contact, ...(wc.contact || {}) },
+          };
         }
       }
       if (Array.isArray(parsed?.sessions)) {
@@ -3228,6 +3274,37 @@ app.post('/api/notifications/clear', async (req: Request, res: Response) => {
   return res.json({ ok: true });
 });
 
+// User Account Warnings (Popup warnings dispatched by Administrators)
+app.get('/api/warnings', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
+  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+
+  const cleanEmail = (user.email || '').trim().toLowerCase();
+  const warnings = db.userWarnings.filter(
+    (w) => w.userId === user.id || (cleanEmail && w.userEmail.toLowerCase() === cleanEmail)
+  );
+  return res.json({ warnings });
+});
+
+app.post('/api/warnings/:id/acknowledge', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
+  if (!user) return res.status(401).json({ error: 'Unauthorized' });
+
+  const warning = db.userWarnings.find((w) => w.id === req.params.id);
+  if (!warning) return res.status(404).json({ error: 'Warning not found' });
+
+  const cleanEmail = (user.email || '').trim().toLowerCase();
+  if (warning.userId !== user.id && (!cleanEmail || warning.userEmail.toLowerCase() !== cleanEmail)) {
+    return res.status(403).json({ error: 'Forbidden: You can only acknowledge warnings issued to your own account.' });
+  }
+
+  if (!warning.acknowledgedAt) {
+    warning.acknowledgedAt = new Date().toISOString();
+    saveDb();
+  }
+  return res.json({ ok: true, warning });
+});
+
 // Public Platform Announcements
 app.get('/api/announcements', (req: Request, res: Response) => {
   const active = db.announcements.filter((a) => a.isActive);
@@ -3358,13 +3435,23 @@ app.post('/api/admin/users', async (req: Request, res: Response) => {
   const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
   if (!admin) return;
 
-  const { name, email, role, plan } = req.body;
+  const { name, email, role, plan, password } = req.body || {};
   if (!name || !email) return res.status(400).json({ error: 'Name and email required' });
+
+  const normalizedEmail = String(email).trim().toLowerCase();
+  if (db.users.some((u) => u.email.toLowerCase() === normalizedEmail)) {
+    return res.status(409).json({ error: 'An account with this email already exists.' });
+  }
+
+  const temporaryPassword =
+    typeof password === 'string' && password.length >= 8
+      ? password
+      : crypto.randomBytes(10).toString('base64url');
 
   const newUser: UserProfile = {
     id: `usr_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
-    name: name.trim(),
-    email: email.trim().toLowerCase(),
+    name: String(name).trim(),
+    email: normalizedEmail,
     role: role || 'user',
     plan: plan || 'free',
     status: 'active',
@@ -3373,11 +3460,11 @@ app.post('/api/admin/users', async (req: Request, res: Response) => {
   };
 
   db.users.push(newUser);
-  db.passwords[newUser.id] = hashPassword('tempPassword123!');
+  db.passwords[newUser.id] = hashPassword(temporaryPassword);
 
   logAudit(admin, 'CREATE_USER', 'user', newUser.id, newUser.email, `Created user with role ${newUser.role}`, undefined, 'active', req);
   saveDb();
-  return res.status(201).json({ user: newUser });
+  return res.status(201).json({ user: newUser, temporaryPassword });
 });
 
 app.put('/api/admin/users/:id/status', async (req: Request, res: Response) => {
@@ -3413,7 +3500,7 @@ app.put('/api/admin/users/:id/status', async (req: Request, res: Response) => {
 });
 
 app.delete('/api/admin/users/:id', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res, ['super_admin']);
+  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
   if (!admin) return;
 
   const index = db.users.findIndex((u) => u.id === req.params.id);
@@ -3423,27 +3510,120 @@ app.delete('/api/admin/users/:id', async (req: Request, res: Response) => {
   if (target.id === admin.id) {
     return res.status(400).json({ error: 'Cannot delete your own active administrator account.' });
   }
+  if ((target.role === 'super_admin' || target.role === 'admin') && admin.role !== 'super_admin') {
+    return res.status(403).json({ error: 'Only Super Administrators can delete administrator accounts.' });
+  }
 
   db.users.splice(index, 1);
-  logAudit(admin, 'DELETE_USER', 'user', target.id, target.email, req.body.reason || 'User deleted permanently', target.status, 'deleted', req);
+  delete db.passwords[target.id];
+
+  // Revoke active sessions for the deleted user
+  for (const [token, uid] of activeSessions.entries()) {
+    if (uid === target.id) {
+      activeSessions.delete(token);
+      revokedSessions.add(token);
+    }
+  }
+
+  // Cascade delete user's apps, builds, notifications, and warnings
+  const removedProjectIds = new Set(
+    db.projects.filter((p) => userOwnsRecord(target, p)).map((p) => p.id)
+  );
+  db.projects = db.projects.filter((p) => !removedProjectIds.has(p.id));
+  db.builds = db.builds.filter((b) => !removedProjectIds.has(b.projectId) && !userOwnsRecord(target, b));
+  db.notifications = db.notifications.filter((n) => n.userId !== target.id);
+  const targetEmail = (target.email || '').trim().toLowerCase();
+  db.userWarnings = db.userWarnings.filter(
+    (w) => w.userId !== target.id && (!targetEmail || w.userEmail.toLowerCase() !== targetEmail)
+  );
+
+  logAudit(admin, 'DELETE_USER', 'user', target.id, target.email, req.body?.reason || 'User deleted permanently', target.status, 'deleted', req);
   saveDb();
 
-  return res.json({ ok: true });
+  return res.json({ ok: true, deletedUserId: target.id, removedProjects: Array.from(removedProjectIds) });
 });
 
 app.post('/api/admin/users/:id/notes', async (req: Request, res: Response) => {
   const admin = await requireAdmin(req, res);
   if (!admin) return;
 
-  const { note } = req.body;
-  if (!note) return res.status(400).json({ error: 'Note content is required' });
+  const { note } = req.body || {};
+  if (!note || !String(note).trim()) return res.status(400).json({ error: 'Note content is required' });
 
   const targetUser = db.users.find((u) => u.id === req.params.id);
   if (!targetUser) return res.status(404).json({ error: 'User not found' });
 
-  logAudit(admin, 'ADD_USER_INTERNAL_NOTE', 'user', targetUser.id, targetUser.email, note, undefined, undefined, req);
+  if (!targetUser.internalNotes) targetUser.internalNotes = [];
+  targetUser.internalNotes.unshift({
+    id: `note_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+    adminId: admin.id,
+    adminEmail: admin.email,
+    note: String(note).trim(),
+    createdAt: new Date().toISOString(),
+  });
+
+  logAudit(admin, 'ADD_USER_INTERNAL_NOTE', 'user', targetUser.id, targetUser.email, String(note).trim(), undefined, undefined, req);
   saveDb();
-  return res.json({ ok: true });
+  return res.json({ ok: true, notes: targetUser.internalNotes });
+});
+
+app.post('/api/admin/users/:id/warn', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res, ['super_admin', 'admin', 'moderator']);
+  if (!admin) return;
+
+  const targetUser = db.users.find((u) => u.id === req.params.id);
+  if (!targetUser) return res.status(404).json({ error: 'Target user not found' });
+
+  const { title, message, severity, appId, appName } = req.body || {};
+  const cleanTitle = String(title || '').trim();
+  const cleanMessage = String(message || '').trim();
+  if (!cleanTitle || !cleanMessage) {
+    return res.status(400).json({ error: 'Warning title and message are required.' });
+  }
+
+  const matchedApp = appId ? db.projects.find((p) => p.id === String(appId)) : undefined;
+  const resolvedAppName = String(appName || matchedApp?.appName || '').trim() || undefined;
+  const resolvedSeverity: 'warning' | 'critical' = severity === 'critical' ? 'critical' : 'warning';
+
+  const warning: UserWarning = {
+    id: `warn_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
+    userId: targetUser.id,
+    userEmail: targetUser.email.toLowerCase(),
+    appId: matchedApp?.id || (appId ? String(appId) : undefined),
+    appName: resolvedAppName,
+    severity: resolvedSeverity,
+    title: cleanTitle,
+    message: cleanMessage,
+    issuedByAdminId: admin.id,
+    issuedByAdminEmail: admin.email,
+    createdAt: new Date().toISOString(),
+  };
+
+  db.userWarnings.unshift(warning);
+  db.notifications.unshift({
+    id: `notif_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+    userId: targetUser.id,
+    title: `${resolvedSeverity === 'critical' ? 'Critical Policy Warning' : 'Guideline Warning'}: ${cleanTitle}`,
+    message: resolvedAppName ? `[${resolvedAppName}] ${cleanMessage}` : cleanMessage,
+    type: resolvedSeverity === 'critical' ? 'error' : 'warning',
+    read: false,
+    createdAt: new Date().toISOString(),
+  });
+
+  logAudit(
+    admin,
+    'WARN_USER',
+    'user',
+    targetUser.id,
+    targetUser.email,
+    `${resolvedAppName ? `App "${resolvedAppName}": ` : ''}${cleanTitle} — ${cleanMessage}`,
+    undefined,
+    resolvedSeverity,
+    req
+  );
+  saveDb();
+
+  return res.status(201).json({ ok: true, warning });
 });
 
 // 3. App Management & Review System
@@ -3565,7 +3745,8 @@ app.delete('/api/admin/apps/:id', async (req: Request, res: Response) => {
   if (index === -1) return res.status(404).json({ error: 'Project not found' });
 
   const deleted = db.projects.splice(index, 1)[0];
-  logAudit(admin, 'DELETE_APP', 'app', deleted.id, deleted.appName, req.body.reason || 'App deleted by administrator', deleted.reviewStatus, 'deleted', req);
+  db.builds = db.builds.filter((b) => b.projectId !== deleted.id);
+  logAudit(admin, 'DELETE_APP', 'app', deleted.id, deleted.appName, req.body?.reason || 'App deleted by administrator', deleted.reviewStatus, 'deleted', req);
 
   saveDb();
 
@@ -3737,9 +3918,22 @@ app.put('/api/admin/content', async (req: Request, res: Response) => {
   const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
   if (!admin) return;
 
+  const incoming = req.body || {};
   db.websiteContent = {
     ...db.websiteContent,
-    ...req.body,
+    ...incoming,
+    homepage: {
+      ...db.websiteContent.homepage,
+      ...(incoming.homepage || {}),
+    },
+    about: {
+      ...db.websiteContent.about,
+      ...(incoming.about || {}),
+    },
+    contact: {
+      ...db.websiteContent.contact,
+      ...(incoming.contact || {}),
+    },
   };
 
   logAudit(admin, 'UPDATE_WEBSITE_CONTENT', 'content', 'global_content', 'Website Content', 'Updated public content and text', undefined, undefined, req);
@@ -3756,12 +3950,18 @@ app.get('/api/admin/settings', async (req: Request, res: Response) => {
 });
 
 app.put('/api/admin/settings', async (req: Request, res: Response) => {
-  const admin = await requireAdmin(req, res, ['super_admin']);
+  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
   if (!admin) return;
 
+  const incoming = req.body || {};
   db.platformSettings = {
     ...db.platformSettings,
-    ...req.body,
+    ...incoming,
+    userSettings: { ...db.platformSettings.userSettings, ...(incoming.userSettings || {}) },
+    buildSettings: { ...db.platformSettings.buildSettings, ...(incoming.buildSettings || {}) },
+    uploadSettings: { ...db.platformSettings.uploadSettings, ...(incoming.uploadSettings || {}) },
+    moderation: { ...db.platformSettings.moderation, ...(incoming.moderation || {}) },
+    maintenanceMode: { ...db.platformSettings.maintenanceMode, ...(incoming.maintenanceMode || {}) },
   };
 
   logAudit(admin, 'UPDATE_PLATFORM_SETTINGS', 'settings', 'global_settings', 'Platform Settings', 'Modified platform configuration and policies', undefined, undefined, req);
@@ -3781,9 +3981,10 @@ app.post('/api/admin/announcements', async (req: Request, res: Response) => {
   const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
   if (!admin) return;
 
-  const { title, message, type, startDate, endDate, isActive } = req.body;
+  const { title, message, type, startDate, endDate, isActive, active } = req.body || {};
   if (!title || !message) return res.status(400).json({ error: 'Title and message are required' });
 
+  const resolvedActive = isActive !== undefined ? Boolean(isActive) : active !== undefined ? Boolean(active) : true;
   const announcement: Announcement = {
     id: `anc_${Date.now()}`,
     title: title.trim(),
@@ -3791,7 +3992,7 @@ app.post('/api/admin/announcements', async (req: Request, res: Response) => {
     type: type || 'info',
     startDate: startDate || new Date().toISOString(),
     endDate: endDate || new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString(),
-    isActive: isActive !== false,
+    isActive: resolvedActive,
     createdAt: new Date().toISOString(),
   };
 
@@ -3877,12 +4078,17 @@ app.post('/api/admin/admin-users', async (req: Request, res: Response) => {
     createdAt: new Date().toISOString(),
   };
 
+  const temporaryPassword =
+    typeof password === 'string' && password.length >= 8
+      ? password
+      : crypto.randomBytes(10).toString('base64url');
+
   db.users.push(newAdmin);
-  db.passwords[newAdmin.id] = hashPassword(password || 'AdminSecurity123!');
+  db.passwords[newAdmin.id] = hashPassword(temporaryPassword);
 
   logAudit(admin, 'CREATE_ADMIN_USER', 'admin', newAdmin.id, newAdmin.email, `Provisioned new admin with role ${role}`, undefined, role, req);
   saveDb();
-  return res.status(201).json({ admin: newAdmin });
+  return res.status(201).json({ admin: newAdmin, temporaryPassword });
 });
 
 app.put('/api/admin/admin-users/:id', async (req: Request, res: Response) => {

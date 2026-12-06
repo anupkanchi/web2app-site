@@ -14,6 +14,7 @@ import {
   Copy,
   Check,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import { PlatformSettings } from '../../types';
 import { api } from '../../lib/api';
@@ -27,6 +28,7 @@ export const AdminSettingsTab: React.FC<AdminSettingsTabProps> = ({ settings: in
   const [settings, setSettings] = useState<PlatformSettings | null>(initialSettings);
   const [saving, setSaving] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [testingSupabase, setTestingSupabase] = useState(false);
   const [supabaseStatus, setSupabaseStatus] = useState<{
     tested: boolean;
@@ -139,13 +141,14 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
   const handleSave = async () => {
     if (!settings) return;
     setSaving(true);
+    setError(null);
     try {
       await api.updateAdminSettings(settings);
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 3000);
       onRefresh();
     } catch (err: any) {
-      alert('Failed to update platform settings: ' + err.message);
+      setError('Failed to update platform settings: ' + (err?.message || 'Server error'));
     } finally {
       setSaving(false);
     }
@@ -184,6 +187,18 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
           )}
         </button>
       </div>
+
+      {error && (
+        <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-rose-200 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button type="button" onClick={() => setError(null)} className="text-rose-300 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Moderation & Review Enforcement */}
@@ -252,13 +267,13 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
             <label className="flex items-start gap-3 p-3 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
               <input
                 type="checkbox"
-                checked={settings.moderation.automaticWebsiteSafetyScanner}
+                checked={Boolean(settings.moderation?.automaticWebsiteChecks)}
                 onChange={(e) =>
                   setSettings({
                     ...settings,
                     moderation: {
                       ...settings.moderation,
-                      automaticWebsiteSafetyScanner: e.target.checked,
+                      automaticWebsiteChecks: e.target.checked,
                     },
                   })
                 }
@@ -292,12 +307,12 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
             <label className="flex items-start gap-3 p-3 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
               <input
                 type="checkbox"
-                checked={settings.maintenance.enabled}
+                checked={Boolean(settings.maintenanceMode?.enabled)}
                 onChange={(e) =>
                   setSettings({
                     ...settings,
-                    maintenance: {
-                      ...settings.maintenance,
+                    maintenanceMode: {
+                      ...settings.maintenanceMode,
                       enabled: e.target.checked,
                     },
                   })
@@ -320,12 +335,12 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
               </label>
               <input
                 type="text"
-                value={settings.maintenance.message}
+                value={settings.maintenanceMode?.message || ''}
                 onChange={(e) =>
                   setSettings({
                     ...settings,
-                    maintenance: {
-                      ...settings.maintenance,
+                    maintenanceMode: {
+                      ...settings.maintenanceMode,
                       message: e.target.value,
                     },
                   })
@@ -340,13 +355,13 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
               </label>
               <input
                 type="text"
-                value={settings.maintenance.estimatedBack || ''}
+                value={settings.maintenanceMode?.estimatedReturnTime || ''}
                 onChange={(e) =>
                   setSettings({
                     ...settings,
-                    maintenance: {
-                      ...settings.maintenance,
-                      estimatedBack: e.target.value,
+                    maintenanceMode: {
+                      ...settings.maintenanceMode,
+                      estimatedReturnTime: e.target.value,
                     },
                   })
                 }
@@ -374,11 +389,11 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
               <label className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={settings.builds.androidBuildsEnabled}
+                  checked={Boolean(settings.buildSettings?.enableAndroidBuilds)}
                   onChange={(e) =>
                     setSettings({
                       ...settings,
-                      builds: { ...settings.builds, androidBuildsEnabled: e.target.checked },
+                      buildSettings: { ...settings.buildSettings, enableAndroidBuilds: e.target.checked },
                     })
                   }
                   className="rounded border-slate-700 text-purple-500 focus:ring-purple-500"
@@ -389,11 +404,11 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
               <label className="flex items-center gap-2.5 p-3 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={settings.builds.iosBuildsEnabled}
+                  checked={Boolean(settings.buildSettings?.enableIosBuilds)}
                   onChange={(e) =>
                     setSettings({
                       ...settings,
-                      builds: { ...settings.builds, iosBuildsEnabled: e.target.checked },
+                      buildSettings: { ...settings.buildSettings, enableIosBuilds: e.target.checked },
                     })
                   }
                   className="rounded border-slate-700 text-purple-500 focus:ring-purple-500"
@@ -410,12 +425,12 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
                 type="number"
                 min={1}
                 max={64}
-                value={settings.builds.maxConcurrentBuilds}
+                value={settings.buildSettings?.maxConcurrentBuilds ?? 5}
                 onChange={(e) =>
                   setSettings({
                     ...settings,
-                    builds: {
-                      ...settings.builds,
+                    buildSettings: {
+                      ...settings.buildSettings,
                       maxConcurrentBuilds: parseInt(e.target.value, 10) || 5,
                     },
                   })
@@ -442,11 +457,11 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
             <label className="flex items-start gap-3 p-3 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
               <input
                 type="checkbox"
-                checked={settings.users.allowRegistration}
+                checked={Boolean(settings.userSettings?.allowRegistration)}
                 onChange={(e) =>
                   setSettings({
                     ...settings,
-                    users: { ...settings.users, allowRegistration: e.target.checked },
+                    userSettings: { ...settings.userSettings, allowRegistration: e.target.checked },
                   })
                 }
                 className="mt-0.5 rounded border-slate-700 text-indigo-500 focus:ring-indigo-500"
@@ -469,12 +484,12 @@ CREATE POLICY "Allow anon all" ON public.builds FOR ALL USING (true) WITH CHECK 
                 type="number"
                 min={1}
                 max={50}
-                value={settings.users.maxProjectsPerUser}
+                value={settings.userSettings?.maxProjectsPerUser ?? 3}
                 onChange={(e) =>
                   setSettings({
                     ...settings,
-                    users: {
-                      ...settings.users,
+                    userSettings: {
+                      ...settings.userSettings,
                       maxProjectsPerUser: parseInt(e.target.value, 10) || 3,
                     },
                   })

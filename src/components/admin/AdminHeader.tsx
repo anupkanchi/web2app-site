@@ -11,6 +11,7 @@ import {
   FileText,
   X,
   ExternalLink,
+  Menu,
 } from 'lucide-react';
 import { UserProfile } from '../../types';
 import { api } from '../../lib/api';
@@ -21,6 +22,7 @@ interface AdminHeaderProps {
   onRefresh: () => void;
   isRefreshing?: boolean;
   onNavigateTab?: (tab: any) => void;
+  onToggleSidebar?: () => void;
 }
 
 export const AdminHeader: React.FC<AdminHeaderProps> = ({
@@ -29,6 +31,7 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
   onRefresh,
   isRefreshing = false,
   onNavigateTab,
+  onToggleSidebar,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<{ type: string; id: string; title: string; subtitle: string }[]>([]);
@@ -84,7 +87,18 @@ export const AdminHeader: React.FC<AdminHeaderProps> = ({
     <header className="sticky top-0 z-40 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 text-slate-100">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
         {/* Left: Branding & Back Button */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          {onToggleSidebar && (
+            <button
+              type="button"
+              id="admin-mobile-sidebar-toggle"
+              onClick={onToggleSidebar}
+              className="md:hidden p-2 rounded-xl text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-750 border border-slate-700/60 cursor-pointer"
+              aria-label="Toggle admin navigation"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+          )}
           <button
             id="admin-back-to-app-btn"
             onClick={onBackToApp}

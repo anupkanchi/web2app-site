@@ -7,6 +7,7 @@ import {
   Lock,
   Unlock,
   CheckCircle2,
+  X,
 } from 'lucide-react';
 import { UserProfile } from '../../types';
 import { api } from '../../lib/api';
@@ -24,6 +25,7 @@ export const AdminAdminsTab: React.FC<AdminAdminsTabProps> = ({ currentUser, onR
   const [newAdminEmail, setNewAdminEmail] = useState('');
   const [newAdminRole, setNewAdminRole] = useState<'admin' | 'moderator'>('admin');
   const [creating, setCreating] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   const fetchAdmins = async () => {
     setLoading(true);
@@ -54,10 +56,11 @@ export const AdminAdminsTab: React.FC<AdminAdminsTabProps> = ({ currentUser, onR
       setShowCreate(false);
       setNewAdminName('');
       setNewAdminEmail('');
+      setFeedback({ type: 'success', message: 'Administrator privileges granted.' });
       fetchAdmins();
       onRefresh();
     } catch (err: any) {
-      alert('Failed to provision admin: ' + err.message);
+      setFeedback({ type: 'error', message: 'Failed to provision admin: ' + (err?.message || 'Error') });
     } finally {
       setCreating(false);
     }
@@ -67,10 +70,11 @@ export const AdminAdminsTab: React.FC<AdminAdminsTabProps> = ({ currentUser, onR
     const nextStatus = admin.status === 'active' ? 'suspended' : 'active';
     try {
       await api.updateAdminAccount(admin.id, { status: nextStatus });
+      setFeedback({ type: 'success', message: `Updated ${admin.email} privileges to ${nextStatus}.` });
       fetchAdmins();
       onRefresh();
     } catch (err: any) {
-      alert('Failed to update admin account: ' + err.message);
+      setFeedback({ type: 'error', message: 'Failed to update admin account: ' + (err?.message || 'Error') });
     }
   };
 
@@ -95,6 +99,21 @@ export const AdminAdminsTab: React.FC<AdminAdminsTabProps> = ({ currentUser, onR
           <span>Authorize Administrator</span>
         </button>
       </div>
+
+      {feedback && (
+        <div
+          className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+            feedback.type === 'success'
+              ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-200'
+              : 'bg-rose-950/70 border-rose-500/40 text-rose-200'
+          }`}
+        >
+          <span>{feedback.message}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="text-slate-300 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       <div className="rounded-2xl bg-slate-900 border border-slate-800 overflow-hidden">
         <div className="overflow-x-auto">

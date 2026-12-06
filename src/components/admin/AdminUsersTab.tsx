@@ -14,21 +14,32 @@ import {
   CheckCircle2,
   XCircle,
   AlertTriangle,
+  X,
 } from 'lucide-react';
 import { UserProfile } from '../../types';
 import { api } from '../../lib/api';
 import { AdminConfirmModal } from './AdminConfirmModal';
+import { SendWarningModal } from '../SendWarningModal';
 
 interface AdminUsersTabProps {
   users: (UserProfile & { appCount: number; buildCount: number })[];
   onRefresh: () => void;
   isSuperAdmin?: boolean;
+  currentUserRole?: string;
+  currentUserId?: string;
 }
 
-export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({ users, onRefresh, isSuperAdmin = true }) => {
+export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({
+  users,
+  onRefresh,
+  isSuperAdmin = true,
+  currentUserRole = 'super_admin',
+  currentUserId,
+}) => {
   const [search, setSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Confirmation Modal state
   const [confirmModal, setConfirmModal] = useState<{
@@ -55,19 +66,31 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({ users, onRefresh, 
   const [newUserPlan, setNewUserPlan] = useState('pro');
   const [creating, setCreating] = useState(false);
 
+  // Warning Modal state
+  const [warnTargetUser, setWarnTargetUser] = useState<UserProfile | null>(null);
+
   // Note Drawer state
   const [selectedUserForNote, setSelectedUserForNote] = useState<UserProfile | null>(null);
   const [noteText, setNoteText] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
 
   const filteredUsers = users.filter((u) => {
+    const uStatus = u.status || 'active';
     if (roleFilter !== 'all' && u.role !== roleFilter) return false;
-    if (statusFilter !== 'all' && u.status !== statusFilter) return false;
+    if (statusFilter !== 'all' && uStatus !== statusFilter) return false;
     if (search.trim()) {
       const q = search.toLowerCase();
       return u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q);
     }
     return true;
   });
+
+  const canDeleteUser = (u: UserProfile) => {
+    if (currentUserId && u.id === currentUserId) return false;
+    if (u.role === 'super_admin') return false;
+    if (u.role === 'admin' && !isSuperAdmin) return false;
+    return isSuperAdmin || currentUserRole === 'admin';
+  };
 
   const handleUpdateStatus = (user: UserProfile, newStatus: string) => {
     setConfirmModal({
@@ -79,9 +102,10 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({ users, onRefresh, 
       action: async (reason) => {
         try {
           await api.updateAdminUserStatus(user.id, newStatus, reason);
+          setFeedback({ type: 'success', message: `Updated ${user.name}'s status to ${newStatus}.` });
           onRefresh();
         } catch (err: any) {
-          alert('Failed to update status: ' + err.message);
+          setFeedback({ type: 'error', message: 'Failed to update status: ' + (err?.message || 'Error') });
         }
       },
     });
@@ -91,15 +115,16 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({ users, onRefresh, 
     setConfirmModal({
       isOpen: true,
       title: `Permanently Delete User: ${user.name}`,
-      message: `WARNING: This action is permanent. All apps and builds belonging to ${user.email} will be detached or deleted. Reason is recorded in the immutable audit log.`,
+      message: `WARNING: This action is permanent. All apps and builds belonging to ${user.email} will be deleted. Reason is recorded in the immutable audit log.`,
       isDestructive: true,
       requiresReason: true,
       action: async (reason) => {
         try {
           await api.deleteAdminUser(user.id, reason);
+          setFeedback({ type: 'success', message: `Deleted user account ${user.email}.` });
           onRefresh();
         } catch (err: any) {
-          alert('Failed to delete user: ' + err.message);
+          setFeedback({ type: 'error', message: 'Failed to delete user: ' + (err?.message || 'Error') });
         }
       },
     });
@@ -119,9 +144,10 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({ users, onRefresh, 
       setShowCreateModal(false);
       setNewUserName('');
       setNewUserEmail('');
+      setFeedback({ type: 'success', message: 'Developer account created successfully.' });
       onRefresh();
     } catch (err: any) {
-      alert('Failed to create user: ' + err.message);
+      setFeedback({ type: 'error', message: 'Failed to create user: ' + (err?.message || 'Error') });
     } finally {
       setCreating(false);
     }
@@ -129,13 +155,17 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({ users, onRefresh, 
 
   const handleSaveNote = async () => {
     if (!selectedUserForNote || !noteText.trim()) return;
+    setSavingNote(true);
     try {
-      await api.addUserInternalNote(selectedUserForNote.id, noteText.trim());
+      const updatedNotes = await api.addUserInternalNote(selectedUserForNote.id, noteText.trim());
       setNoteText('');
-      setSelectedUserForNote(null);
+      setSelectedUserForNote((prev) => (prev ? { ...prev, internalNotes: updatedNotes } : prev));
+      setFeedback({ type: 'success', message: 'Internal admin note recorded.' });
       onRefresh();
     } catch (err: any) {
-      alert('Failed to add note: ' + err.message);
+      setFeedback({ type: 'error', message: 'Failed to add note: ' + (err?.message || 'Error') });
+    } finally {
+      setSavingNote(false);
     }
   };
 
@@ -149,7 +179,7 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({ users, onRefresh, 
             <span>User Account Management</span>
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Manage developer accounts, inspect created applications, toggle status, and record audit notes.
+            Manage developer accounts, send account warnings, toggle status, and record audit notes.
           </p>
         </div>
 
@@ -161,6 +191,21 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({ users, onRefresh, 
           <span>Provision User</span>
         </button>
       </div>
+
+      {feedback && (
+        <div
+          className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+            feedback.type === 'success'
+              ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-200'
+              : 'bg-rose-950/70 border-rose-500/40 text-rose-200'
+          }`}
+        >
+          <span>{feedback.message}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="text-slate-300 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Filter and Search Bar */}
       <div className="flex flex-col sm:flex-row gap-3">
@@ -314,6 +359,14 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({ users, onRefresh, 
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       <div className="flex items-center justify-end gap-1.5">
                         <button
+                          onClick={() => setWarnTargetUser(user)}
+                          className="p-1.5 rounded-lg text-amber-400 hover:bg-amber-950/40 transition-colors"
+                          title="Send Warning Popup to User"
+                        >
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
                           onClick={() => setSelectedUserForNote(user)}
                           className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
                           title="View / Add Internal Notes"
@@ -321,7 +374,7 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({ users, onRefresh, 
                           <FileText className="w-3.5 h-3.5" />
                         </button>
 
-                        {user.status === 'active' ? (
+                        {(user.status || 'active') === 'active' ? (
                           <button
                             onClick={() => handleUpdateStatus(user, 'suspended')}
                             className="p-1.5 rounded-lg text-amber-400 hover:bg-amber-950/40 transition-colors"
@@ -339,7 +392,7 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({ users, onRefresh, 
                           </button>
                         )}
 
-                        {isSuperAdmin && user.role !== 'super_admin' && (
+                        {canDeleteUser(user) && (
                           <button
                             onClick={() => handleDeleteUser(user)}
                             className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition-colors"
@@ -402,9 +455,10 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({ users, onRefresh, 
               </button>
               <button
                 onClick={handleSaveNote}
-                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 rounded-xl"
+                disabled={savingNote || !noteText.trim()}
+                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-indigo-600 hover:bg-indigo-500 rounded-xl disabled:opacity-50"
               >
-                Save Note
+                {savingNote ? 'Saving...' : 'Save Note'}
               </button>
             </div>
           </div>
@@ -467,9 +521,8 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({ users, onRefresh, 
                     className="w-full px-3 py-2 text-xs bg-slate-950 border border-slate-800 rounded-xl text-white focus:outline-none"
                   >
                     <option value="free">Free</option>
-                    <option value="starter">Starter</option>
                     <option value="pro">Pro</option>
-                    <option value="enterprise">Enterprise</option>
+                    <option value="business">Business</option>
                   </select>
                 </div>
               </div>
@@ -494,6 +547,19 @@ export const AdminUsersTab: React.FC<AdminUsersTabProps> = ({ users, onRefresh, 
           </div>
         </div>
       )}
+
+      {/* Send Warning Modal */}
+      <SendWarningModal
+        isOpen={Boolean(warnTargetUser)}
+        userName={warnTargetUser?.name || ''}
+        userEmail={warnTargetUser?.email || ''}
+        onSend={async ({ title, message, severity }) => {
+          if (!warnTargetUser) return;
+          await api.warnUser(warnTargetUser.id, { title, message, severity });
+          setFeedback({ type: 'success', message: `Warning popup dispatched to ${warnTargetUser.email}.` });
+        }}
+        onClose={() => setWarnTargetUser(null)}
+      />
 
       {/* Confirmation Modal */}
       <AdminConfirmModal

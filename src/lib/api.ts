@@ -15,6 +15,8 @@ import {
   Announcement,
   WebsiteContent,
   SystemServiceHealth,
+  UserWarning,
+  InternalAdminNote,
 } from '../types';
 import { supabase, SUPABASE_PROJECT_ID, SUPABASE_URL, SUPABASE_CONFIG, testSupabaseConnection } from './supabase';
 
@@ -1369,6 +1371,14 @@ export const api = {
     return false;
   },
 
+  async _fetchWithAuthRetry(url: string, options: RequestInit = {}, timeoutMs = 15000): Promise<Response> {
+    let res = await fetchWithAuth(url, options, timeoutMs);
+    if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+      res = await fetchWithAuth(url, options, timeoutMs);
+    }
+    return res;
+  },
+
   async getProjects(): Promise<AppProject[]> {
     const user = getCachedUser();
     if (!user) return [];
@@ -2404,31 +2414,44 @@ export const api = {
   },
 
   async getActiveAnnouncements(): Promise<Announcement[]> {
-    // 1. Query Supabase announcements
     try {
-      const { data, error } = await supabase
-        .from('announcements')
-        .select('*')
-        .eq('isActive', true)
-        .order('createdAt', { ascending: false });
-      if (!error && Array.isArray(data) && data.length > 0) {
-        return data as Announcement[];
+      const res = await fetch(apiUrl('/api/announcements'));
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && !ct.includes('text/html')) {
+        const data = await parseJsonResponse<{ announcements: Announcement[] }>(res, 'Failed to fetch announcements');
+        return data.announcements || [];
       }
     } catch {
       // ignore
     }
 
     try {
-      const res = await fetch('/api/announcements');
-      if (!res.ok) return [];
-      const data = await parseJsonResponse<{ announcements: Announcement[] }>(res, 'Failed to fetch announcements');
-      return data.announcements || [];
+      const { data, error } = await supabase
+        .from('announcements')
+        .select('*')
+        .eq('isActive', true)
+        .order('createdAt', { ascending: false });
+      if (!error && Array.isArray(data)) {
+        return data as Announcement[];
+      }
     } catch {
-      return [];
+      // ignore
     }
+
+    return [];
   },
 
   async getPublicSettings(): Promise<any> {
+    try {
+      const res = await fetch(apiUrl('/api/settings'));
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && !ct.includes('text/html')) {
+        return await parseJsonResponse(res, 'Failed to load settings');
+      }
+    } catch {
+      // ignore
+    }
+
     try {
       const { data, error } = await supabase.from('platform_settings').select('*').limit(1).maybeSingle();
       if (!error && data?.settings) {
@@ -2438,16 +2461,21 @@ export const api = {
       // ignore
     }
 
-    try {
-      const res = await fetch('/api/settings');
-      if (!res.ok) return null;
-      return await parseJsonResponse(res, 'Failed to load settings');
-    } catch {
-      return null;
-    }
+    return null;
   },
 
   async getPublicContent(): Promise<WebsiteContent | null> {
+    try {
+      const res = await fetch(apiUrl('/api/content'));
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (res.ok && !ct.includes('text/html')) {
+        const data = await parseJsonResponse<{ content: WebsiteContent }>(res, 'Failed to load content');
+        return data.content;
+      }
+    } catch {
+      // ignore
+    }
+
     try {
       const { data, error } = await supabase.from('website_content').select('*').limit(1).maybeSingle();
       if (!error && data?.content) {
@@ -2457,28 +2485,42 @@ export const api = {
       // ignore
     }
 
+    return null;
+  },
+
+  // User Account Warnings (Popup warnings issued by Admins)
+  async getMyWarnings(): Promise<UserWarning[]> {
     try {
-      const res = await fetch('/api/content');
-      if (!res.ok) return null;
-      const data = await parseJsonResponse<{ content: WebsiteContent }>(res, 'Failed to load content');
-      return data.content;
+      const res = await this._fetchWithAuthRetry('/api/warnings');
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.ok || contentType.includes('text/html')) return [];
+      const data = await parseJsonResponse<{ warnings: UserWarning[] }>(res, 'Failed to fetch account warnings');
+      return data.warnings || [];
     } catch {
-      return null;
+      return [];
     }
+  },
+
+  async acknowledgeWarning(warningId: string): Promise<UserWarning | null> {
+    const res = await this._fetchWithAuthRetry(`/api/warnings/${encodeURIComponent(warningId)}/acknowledge`, {
+      method: 'POST',
+    });
+    const data = await parseJsonResponse<{ ok: boolean; warning: UserWarning }>(res, 'Failed to acknowledge warning');
+    return data.warning || null;
   },
 
   // -------------------------------------------------------------
   // Comprehensive Admin Console Endpoints (/api/admin/*)
   // -------------------------------------------------------------
   async getAdminDashboard(): Promise<AdminStats> {
-    const res = await fetchWithAuth('/api/admin/dashboard');
+    const res = await this._fetchWithAuthRetry('/api/admin/dashboard');
     const data = await parseJsonResponse<{ stats: AdminStats }>(res, 'Failed to fetch admin dashboard metrics');
     return data.stats;
   },
 
   // Users
   async getAdminUsers(): Promise<(UserProfile & { appCount: number; buildCount: number })[]> {
-    const res = await fetchWithAuth('/api/admin/users');
+    const res = await this._fetchWithAuthRetry('/api/admin/users');
     const data = await parseJsonResponse<{ users: (UserProfile & { appCount: number; buildCount: number })[] }>(
       res,
       'Failed to fetch admin users list'
@@ -2487,65 +2529,63 @@ export const api = {
   },
 
   async createAdminUser(user: { name: string; email: string; role: string; plan: string }): Promise<UserProfile> {
-    const res = await fetchWithAuth('/api/admin/users', {
+    const res = await this._fetchWithAuthRetry('/api/admin/users', {
       method: 'POST',
       body: JSON.stringify(user),
     });
     const data = await parseJsonResponse<{ user: UserProfile }>(res, 'Failed to create user');
-    try {
-      await supabase.from('profiles').upsert([data.user]);
-    } catch {
-      // ignore
-    }
+    safeSupabaseSync(supabase.from('profiles').upsert([data.user]), 2000).catch(() => {});
     return data.user;
   },
 
   async updateAdminUserStatus(userId: string, status: string, reason?: string): Promise<void> {
-    const res = await fetchWithAuth(`/api/admin/users/${userId}/status`, {
+    const res = await this._fetchWithAuthRetry(`/api/admin/users/${encodeURIComponent(userId)}/status`, {
       method: 'PUT',
       body: JSON.stringify({ status, reason }),
     });
     await parseJsonResponse(res, 'Failed to update user status');
-    try {
-      await supabase.from('profiles').update({ status }).eq('id', userId);
-    } catch {
-      // ignore
-    }
+    safeSupabaseSync(supabase.from('profiles').update({ status }).eq('id', userId), 2000).catch(() => {});
   },
 
   async deleteAdminUser(userId: string, reason?: string): Promise<void> {
-    const res = await fetchWithAuth(`/api/admin/users/${userId}`, {
+    const res = await this._fetchWithAuthRetry(`/api/admin/users/${encodeURIComponent(userId)}`, {
       method: 'DELETE',
       body: JSON.stringify({ reason }),
     });
     await parseJsonResponse(res, 'Failed to delete user');
-    try {
-      await supabase.from('profiles').delete().eq('id', userId);
-    } catch {
-      // ignore
-    }
+    safeSupabaseSync(supabase.from('profiles').delete().eq('id', userId), 2000).catch(() => {});
   },
 
-  async addUserInternalNote(userId: string, note: string): Promise<void> {
-    const res = await fetchWithAuth(`/api/admin/users/${userId}/notes`, {
+  async addUserInternalNote(userId: string, note: string): Promise<InternalAdminNote[]> {
+    const res = await this._fetchWithAuthRetry(`/api/admin/users/${encodeURIComponent(userId)}/notes`, {
       method: 'POST',
       body: JSON.stringify({ note }),
     });
-    await parseJsonResponse(res, 'Failed to add note');
+    const data = await parseJsonResponse<{ ok: boolean; notes?: InternalAdminNote[] }>(res, 'Failed to add note');
+    return data.notes || [];
+  },
+
+  async warnUser(
+    userId: string,
+    payload: {
+      title: string;
+      message: string;
+      severity?: 'warning' | 'critical';
+      appId?: string;
+      appName?: string;
+    }
+  ): Promise<UserWarning> {
+    const res = await this._fetchWithAuthRetry(`/api/admin/users/${encodeURIComponent(userId)}/warn`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const data = await parseJsonResponse<{ ok: boolean; warning: UserWarning }>(res, 'Failed to send user warning');
+    return data.warning;
   },
 
   // Apps & Moderation
   async getAdminApps(): Promise<AppProject[]> {
-    try {
-      const { data, error } = await supabase.from('projects').select('*').order('lastModified', { ascending: false });
-      if (!error && Array.isArray(data) && data.length > 0) {
-        return data as AppProject[];
-      }
-    } catch {
-      // ignore
-    }
-
-    const res = await fetchWithAuth('/api/admin/apps');
+    const res = await this._fetchWithAuthRetry('/api/admin/apps');
     const data = await parseJsonResponse<{ apps: AppProject[] }>(res, 'Failed to fetch platform apps');
     return data.apps || [];
   },
@@ -2557,35 +2597,30 @@ export const api = {
     reason?: string,
     note?: string
   ): Promise<AppProject> {
-    const res = await fetchWithAuth(`/api/admin/apps/${id}/review`, {
+    const res = await this._fetchWithAuthRetry(`/api/admin/apps/${encodeURIComponent(id)}/review`, {
       method: 'POST',
       body: JSON.stringify({ action, category, reason, note }),
     });
     const data = await parseJsonResponse<{ project: AppProject }>(res, 'Failed to review application');
-    try {
-      await supabase.from('projects').upsert([data.project]);
-    } catch {
-      // ignore
-    }
+    safeSupabaseSync(supabase.from('projects').upsert([data.project]), 2000).catch(() => {});
     return data.project;
   },
 
   async adminDeleteApp(id: string, reason?: string): Promise<void> {
-    try {
-      await supabase.from('projects').delete().eq('id', id);
-    } catch {
-      // ignore
-    }
-
-    const res = await fetchWithAuth(`/api/admin/apps/${id}`, {
+    const res = await this._fetchWithAuthRetry(`/api/admin/apps/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       body: JSON.stringify({ reason }),
     });
     await parseJsonResponse(res, 'Failed to delete application');
+    localProjectsCache = localProjectsCache.filter((p) => p.id !== id);
+    persistLocalProjects(localProjectsCache);
+    localBuildsCache = localBuildsCache.filter((b) => b.projectId !== id);
+    persistLocalBuilds(localBuildsCache);
+    safeSupabaseSync(supabase.from('projects').delete().eq('id', id), 2000).catch(() => {});
   },
 
   async addAppInternalNote(id: string, note: string): Promise<void> {
-    const res = await fetchWithAuth(`/api/admin/apps/${id}/notes`, {
+    const res = await this._fetchWithAuthRetry(`/api/admin/apps/${encodeURIComponent(id)}/notes`, {
       method: 'POST',
       body: JSON.stringify({ note }),
     });
@@ -2594,82 +2629,47 @@ export const api = {
 
   // Reports
   async getAdminReports(): Promise<ReportItem[]> {
-    try {
-      const { data, error } = await supabase.from('reports').select('*').order('createdAt', { ascending: false });
-      if (!error && Array.isArray(data) && data.length > 0) {
-        return data as ReportItem[];
-      }
-    } catch {
-      // ignore
-    }
-
-    const res = await fetchWithAuth('/api/admin/reports');
+    const res = await this._fetchWithAuthRetry('/api/admin/reports');
     const data = await parseJsonResponse<{ reports: ReportItem[] }>(res, 'Failed to fetch reports');
     return data.reports || [];
   },
 
   async updateReportStatus(id: string, status: ReportItem['status'], resolutionNote?: string): Promise<ReportItem> {
-    const res = await fetchWithAuth(`/api/admin/reports/${id}/status`, {
+    const res = await this._fetchWithAuthRetry(`/api/admin/reports/${encodeURIComponent(id)}/status`, {
       method: 'PUT',
       body: JSON.stringify({ status, resolutionNote }),
     });
     const data = await parseJsonResponse<{ report: ReportItem }>(res, 'Failed to update report status');
-    try {
-      await supabase.from('reports').upsert([data.report]);
-    } catch {
-      // ignore
-    }
+    safeSupabaseSync(supabase.from('reports').upsert([data.report]), 2000).catch(() => {});
     return data.report;
   },
 
   // Appeals
   async getAdminAppeals(): Promise<AppAppeal[]> {
-    try {
-      const { data, error } = await supabase.from('appeals').select('*').order('createdAt', { ascending: false });
-      if (!error && Array.isArray(data) && data.length > 0) {
-        return data as AppAppeal[];
-      }
-    } catch {
-      // ignore
-    }
-
-    const res = await fetchWithAuth('/api/admin/appeals');
+    const res = await this._fetchWithAuthRetry('/api/admin/appeals');
     const data = await parseJsonResponse<{ appeals: AppAppeal[] }>(res, 'Failed to fetch appeals');
     return data.appeals || [];
   },
 
   async resolveAppeal(id: string, status: 'approved' | 'rejected', adminResponse?: string): Promise<AppAppeal> {
-    const res = await fetchWithAuth(`/api/admin/appeals/${id}/resolve`, {
+    const res = await this._fetchWithAuthRetry(`/api/admin/appeals/${encodeURIComponent(id)}/resolve`, {
       method: 'POST',
       body: JSON.stringify({ status, adminResponse }),
     });
     const data = await parseJsonResponse<{ appeal: AppAppeal }>(res, 'Failed to resolve appeal');
-    try {
-      await supabase.from('appeals').upsert([data.appeal]);
-    } catch {
-      // ignore
-    }
+    safeSupabaseSync(supabase.from('appeals').upsert([data.appeal]), 2000).catch(() => {});
     return data.appeal;
   },
 
   // Builds Monitor
   async getAdminBuilds(): Promise<BuildJob[]> {
-    try {
-      const { data, error } = await supabase.from('builds').select('*').order('startedAt', { ascending: false });
-      if (!error && Array.isArray(data) && data.length > 0) {
-        return data as BuildJob[];
-      }
-    } catch {
-      // ignore
-    }
-
-    const res = await fetchWithAuth('/api/admin/builds');
+    const res = await this._fetchWithAuthRetry('/api/admin/builds');
     const data = await parseJsonResponse<{ builds: BuildJob[] }>(res, 'Failed to fetch build jobs');
     return data.builds || [];
   },
 
   async cancelAdminBuild(id: string, reason?: string): Promise<void> {
-    const res = await fetchWithAuth(`/api/admin/builds/${id}/cancel`, {
+    const res = await this._fetchWithAuthRetry(`/api/admin/builds/${encodeURIComponent(id)}/cancel`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
     });
@@ -2677,7 +2677,7 @@ export const api = {
   },
 
   async retryAdminBuild(id: string): Promise<void> {
-    const res = await fetchWithAuth(`/api/admin/builds/${id}/retry`, {
+    const res = await this._fetchWithAuthRetry(`/api/admin/builds/${encodeURIComponent(id)}/retry`, {
       method: 'POST',
     });
     await parseJsonResponse(res, 'Failed to retry build');
@@ -2685,161 +2685,92 @@ export const api = {
 
   // Website Content
   async getAdminContent(): Promise<WebsiteContent> {
-    try {
-      const { data, error } = await supabase.from('website_content').select('*').limit(1).maybeSingle();
-      if (!error && data?.content) {
-        return data.content as WebsiteContent;
-      }
-    } catch {
-      // ignore
-    }
-
-    const res = await fetchWithAuth('/api/admin/content');
+    const res = await this._fetchWithAuthRetry('/api/admin/content');
     const data = await parseJsonResponse<{ content: WebsiteContent }>(res, 'Failed to fetch content');
     return data.content;
   },
 
   async updateAdminContent(content: Partial<WebsiteContent>): Promise<void> {
-    try {
-      await supabase.from('website_content').upsert([{ id: 'default', content, updatedAt: new Date().toISOString() }]);
-    } catch {
-      // ignore
-    }
-
-    const res = await fetchWithAuth('/api/admin/content', {
+    const res = await this._fetchWithAuthRetry('/api/admin/content', {
       method: 'PUT',
       body: JSON.stringify(content),
     });
     await parseJsonResponse(res, 'Failed to update website content');
+    safeSupabaseSync(supabase.from('website_content').upsert([{ id: 'default', content, updatedAt: new Date().toISOString() }]), 2000).catch(() => {});
   },
 
   // Platform Settings
   async getAdminSettings(): Promise<PlatformSettings> {
-    try {
-      const { data, error } = await supabase.from('platform_settings').select('*').limit(1).maybeSingle();
-      if (!error && data?.settings) {
-        return data.settings as PlatformSettings;
-      }
-    } catch {
-      // ignore
-    }
-
-    const res = await fetchWithAuth('/api/admin/settings');
+    const res = await this._fetchWithAuthRetry('/api/admin/settings');
     const data = await parseJsonResponse<{ settings: PlatformSettings }>(res, 'Failed to fetch platform settings');
     return data.settings;
   },
 
   async updateAdminSettings(settings: Partial<PlatformSettings>): Promise<void> {
-    try {
-      await supabase.from('platform_settings').upsert([{ id: 'default', settings, updatedAt: new Date().toISOString() }]);
-    } catch {
-      // ignore
-    }
-
-    const res = await fetchWithAuth('/api/admin/settings', {
+    const res = await this._fetchWithAuthRetry('/api/admin/settings', {
       method: 'PUT',
       body: JSON.stringify(settings),
     });
     await parseJsonResponse(res, 'Failed to update platform settings');
+    safeSupabaseSync(supabase.from('platform_settings').upsert([{ id: 'default', settings, updatedAt: new Date().toISOString() }]), 2000).catch(() => {});
   },
 
   // Announcements
   async getAdminAnnouncements(): Promise<Announcement[]> {
-    try {
-      const { data, error } = await supabase.from('announcements').select('*').order('createdAt', { ascending: false });
-      if (!error && Array.isArray(data) && data.length > 0) {
-        return data as Announcement[];
-      }
-    } catch {
-      // ignore
-    }
-
-    const res = await fetchWithAuth('/api/admin/announcements');
+    const res = await this._fetchWithAuthRetry('/api/admin/announcements');
     const data = await parseJsonResponse<{ announcements: Announcement[] }>(res, 'Failed to fetch announcements');
     return data.announcements || [];
   },
 
   async createAnnouncement(announcement: Partial<Announcement>): Promise<Announcement> {
-    const res = await fetchWithAuth('/api/admin/announcements', {
+    const res = await this._fetchWithAuthRetry('/api/admin/announcements', {
       method: 'POST',
       body: JSON.stringify(announcement),
     });
     const data = await parseJsonResponse<{ announcement: Announcement }>(res, 'Failed to create announcement');
-    try {
-      await supabase.from('announcements').upsert([data.announcement]);
-    } catch {
-      // ignore
-    }
+    safeSupabaseSync(supabase.from('announcements').upsert([data.announcement]), 2000).catch(() => {});
     return data.announcement;
   },
 
   async deleteAnnouncement(id: string): Promise<void> {
-    try {
-      await supabase.from('announcements').delete().eq('id', id);
-    } catch {
-      // ignore
-    }
-
-    const res = await fetchWithAuth(`/api/admin/announcements/${id}`, {
+    const res = await this._fetchWithAuthRetry(`/api/admin/announcements/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     });
     await parseJsonResponse(res, 'Failed to delete announcement');
+    safeSupabaseSync(supabase.from('announcements').delete().eq('id', id), 2000).catch(() => {});
   },
 
   // Security
   async getAdminSecurityEvents(): Promise<SecurityEvent[]> {
-    try {
-      const { data, error } = await supabase.from('security_events').select('*').order('timestamp', { ascending: false });
-      if (!error && Array.isArray(data) && data.length > 0) {
-        return data as SecurityEvent[];
-      }
-    } catch {
-      // ignore
-    }
-
-    const res = await fetchWithAuth('/api/admin/security');
+    const res = await this._fetchWithAuthRetry('/api/admin/security');
     const data = await parseJsonResponse<{ events: SecurityEvent[] }>(res, 'Failed to fetch security events');
     return data.events || [];
   },
 
   async resolveSecurityEvent(id: string): Promise<void> {
-    try {
-      await supabase.from('security_events').update({ resolved: true }).eq('id', id);
-    } catch {
-      // ignore
-    }
-
-    const res = await fetchWithAuth(`/api/admin/security/${id}/resolve`, {
+    const res = await this._fetchWithAuthRetry(`/api/admin/security/${encodeURIComponent(id)}/resolve`, {
       method: 'POST',
     });
     await parseJsonResponse(res, 'Failed to resolve security event');
+    safeSupabaseSync(supabase.from('security_events').update({ resolved: true }).eq('id', id), 2000).catch(() => {});
   },
 
   // Audit Logs
   async getAdminAuditLogs(): Promise<AuditLog[]> {
-    try {
-      const { data, error } = await supabase.from('audit_logs').select('*').order('timestamp', { ascending: false });
-      if (!error && Array.isArray(data) && data.length > 0) {
-        return data as AuditLog[];
-      }
-    } catch {
-      // ignore
-    }
-
-    const res = await fetchWithAuth('/api/admin/audit-logs');
+    const res = await this._fetchWithAuthRetry('/api/admin/audit-logs');
     const data = await parseJsonResponse<{ auditLogs: AuditLog[] }>(res, 'Failed to fetch audit logs');
     return data.auditLogs || [];
   },
 
   // Admin Users Management (SUPER_ADMIN)
   async getAdminAdmins(): Promise<UserProfile[]> {
-    const res = await fetchWithAuth('/api/admin/admin-users');
+    const res = await this._fetchWithAuthRetry('/api/admin/admin-users');
     const data = await parseJsonResponse<{ admins: UserProfile[] }>(res, 'Failed to fetch admin accounts');
     return data.admins || [];
   },
 
   async createAdminAccount(adminData: { name: string; email: string; role: string; password?: string }): Promise<UserProfile> {
-    const res = await fetchWithAuth('/api/admin/admin-users', {
+    const res = await this._fetchWithAuthRetry('/api/admin/admin-users', {
       method: 'POST',
       body: JSON.stringify(adminData),
     });
@@ -2848,7 +2779,7 @@ export const api = {
   },
 
   async updateAdminAccount(id: string, updates: { role?: string; status?: string }): Promise<void> {
-    const res = await fetchWithAuth(`/api/admin/admin-users/${id}`, {
+    const res = await this._fetchWithAuthRetry(`/api/admin/admin-users/${encodeURIComponent(id)}`, {
       method: 'PUT',
       body: JSON.stringify(updates),
     });
@@ -2857,7 +2788,7 @@ export const api = {
 
   // System Health
   async getAdminSystemHealth(): Promise<SystemServiceHealth[]> {
-    const res = await fetchWithAuth('/api/admin/system-health');
+    const res = await this._fetchWithAuthRetry('/api/admin/system-health');
     const data = await parseJsonResponse<{ services: SystemServiceHealth[] }>(res, 'Failed to fetch system health status');
     return data.services || [];
   },
@@ -2865,7 +2796,7 @@ export const api = {
   // Global Search
   async adminGlobalSearch(q: string): Promise<{ type: string; id: string; title: string; subtitle: string }[]> {
     try {
-      const res = await fetchWithAuth(`/api/admin/search?q=${encodeURIComponent(q)}`);
+      const res = await this._fetchWithAuthRetry(`/api/admin/search?q=${encodeURIComponent(q)}`);
       if (!res.ok) return [];
       const data = await parseJsonResponse<{ results: { type: string; id: string; title: string; subtitle: string }[] }>(res, 'Search failed');
       return data.results || [];

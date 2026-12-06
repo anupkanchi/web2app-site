@@ -96,7 +96,8 @@ export const Navbar: React.FC<NavbarProps> = ({
     setNotifications([]);
   };
 
-  const isPlatformStaff = currentUser && ['super_admin', 'admin', 'moderator'].includes(currentUser.role);
+  const isPlatformStaff = Boolean(currentUser && ['super_admin', 'admin', 'moderator'].includes(currentUser.role));
+  const homeTab = currentUser ? (isPlatformStaff ? 'dashboard' : 'my_apps') : 'landing';
 
   return (
     <header className="sticky top-0 z-40 w-full max-w-full border-b backdrop-blur-md transition-colors bg-white/95 dark:bg-slate-900/95 border-slate-200 dark:border-slate-800">
@@ -105,7 +106,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div className="flex items-center gap-4 lg:gap-8 min-w-0">
           <button
             id="brand-home-btn"
-            onClick={() => navigateTo(currentUser ? 'dashboard' : 'landing')}
+            onClick={() => navigateTo(homeTab)}
             className="flex items-center gap-2 sm:gap-2.5 text-left group focus:outline-none min-h-[44px] min-w-0 shrink-0"
           >
             <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-tr from-indigo-600 via-indigo-500 to-sky-500 flex items-center justify-center text-white shadow-md shadow-indigo-500/20 group-hover:scale-105 transition-transform shrink-0">
@@ -124,17 +125,19 @@ export const Navbar: React.FC<NavbarProps> = ({
           {/* Desktop Navigation Links */}
           {currentUser ? (
             <nav className="hidden md:flex items-center gap-1">
-              <button
-                id="nav-dashboard-btn"
-                onClick={() => navigateTo('dashboard')}
-                className={`px-3 py-2 rounded-lg text-sm font-medium transition-all ${
-                  activeTab === 'dashboard'
-                    ? 'bg-slate-100 dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 font-semibold'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/50'
-                }`}
-              >
-                Dashboard
-              </button>
+              {isPlatformStaff && (
+                <button
+                  id="nav-dashboard-btn"
+                  onClick={() => navigateTo('dashboard')}
+                  className={`px-3 py-2 rounded-lg text-sm font-medium transition-all ${
+                    activeTab === 'dashboard'
+                      ? 'bg-slate-100 dark:bg-slate-800 text-indigo-600 dark:text-indigo-400 font-semibold'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                  }`}
+                >
+                  Dashboard
+                </button>
+              )}
 
               <button
                 id="nav-apps-btn"
@@ -365,14 +368,25 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </div>
 
                   <div className="py-1">
+                    {isPlatformStaff && (
+                      <button
+                        onClick={() => {
+                          navigateTo('dashboard');
+                          setShowUserMenu(false);
+                        }}
+                        className="w-full px-4 py-2 text-left text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2"
+                      >
+                        <ShieldCheck className="w-3.5 h-3.5 text-amber-500" /> Admin Dashboard
+                      </button>
+                    )}
                     <button
                       onClick={() => {
-                        navigateTo('dashboard');
+                        navigateTo('my_apps');
                         setShowUserMenu(false);
                       }}
                       className="w-full px-4 py-2 text-left text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 flex items-center gap-2"
                     >
-                      <FolderGit2 className="w-3.5 h-3.5 text-indigo-500" /> My Projects
+                      <FolderGit2 className="w-3.5 h-3.5 text-indigo-500" /> My Apps
                     </button>
                     <button
                       onClick={() => {
@@ -487,17 +501,19 @@ export const Navbar: React.FC<NavbarProps> = ({
           <div className="space-y-1">
             {currentUser ? (
               <>
-                <button
-                  onClick={() => navigateTo('dashboard')}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors min-h-[44px] ${
-                    activeTab === 'dashboard'
-                      ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
-                      : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <FolderGit2 className="w-4 h-4 text-indigo-500" />
-                  <span>Dashboard</span>
-                </button>
+                {isPlatformStaff && (
+                  <button
+                    onClick={() => navigateTo('dashboard')}
+                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors min-h-[44px] ${
+                      activeTab === 'dashboard'
+                        ? 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+                        : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <FolderGit2 className="w-4 h-4 text-indigo-500" />
+                    <span>Dashboard</span>
+                  </button>
+                )}
 
                 <button
                   onClick={() => navigateTo('my_apps')}
@@ -508,7 +524,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   }`}
                 >
                   <Smartphone className="w-4 h-4 text-indigo-500" />
-                  <span>My Applications</span>
+                  <span>My Apps</span>
                 </button>
 
                 <button

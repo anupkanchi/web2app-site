@@ -7,6 +7,7 @@ import {
   Clock,
   Globe,
   RefreshCw,
+  X,
 } from 'lucide-react';
 import { SecurityEvent } from '../../types';
 import { api } from '../../lib/api';
@@ -18,14 +19,16 @@ interface AdminSecurityTabProps {
 
 export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({ events, onRefresh }) => {
   const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const handleResolve = async (id: string) => {
     setResolvingId(id);
+    setError(null);
     try {
       await api.resolveSecurityEvent(id);
       onRefresh();
     } catch (err: any) {
-      alert('Failed to resolve security event: ' + err.message);
+      setError('Failed to resolve security event: ' + (err?.message || 'Error'));
     } finally {
       setResolvingId(null);
     }
@@ -48,6 +51,15 @@ export const AdminSecurityTab: React.FC<AdminSecurityTabProps> = ({ events, onRe
           {events.filter((e) => !e.resolved).length} unresolved threats
         </div>
       </div>
+
+      {error && (
+        <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-rose-200 text-xs flex items-center justify-between gap-2">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)} className="text-rose-300 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       <div className="rounded-2xl bg-slate-900 border border-slate-800 overflow-hidden">
         <div className="overflow-x-auto">

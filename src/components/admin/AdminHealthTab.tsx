@@ -58,18 +58,20 @@ export const AdminHealthTab: React.FC = () => {
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {services.map((svc) => (
           <div
-            key={svc.service}
+            key={svc.id}
             className="p-4 rounded-2xl bg-slate-900 border border-slate-800 hover:border-slate-700 transition-all space-y-3"
           >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Server className="w-4 h-4 text-slate-400" />
-                <span className="text-xs font-bold text-white">{svc.service}</span>
+                <span className="text-xs font-bold text-white">{svc.name}</span>
               </div>
               <span
                 className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase tracking-wider ${
-                  svc.status === 'healthy'
+                  svc.status === 'operational'
                     ? 'bg-emerald-950 text-emerald-400 border border-emerald-800/60'
+                    : svc.status === 'unavailable'
+                    ? 'bg-rose-950 text-rose-400 border border-rose-800/60'
                     : 'bg-amber-950 text-amber-400 border border-amber-800/60'
                 }`}
               >
@@ -86,7 +88,9 @@ export const AdminHealthTab: React.FC = () => {
 
             <div className="text-[10px] text-slate-500 flex items-center justify-between">
               <span>Last Heartbeat:</span>
-              <span className="font-mono">{new Date(svc.lastCheck).toLocaleTimeString()}</span>
+              <span className="font-mono">
+                {svc.lastChecked ? new Date(svc.lastChecked).toLocaleTimeString() : '—'}
+              </span>
             </div>
           </div>
         ))}

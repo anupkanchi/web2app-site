@@ -26,6 +26,7 @@ import { api } from '../../lib/api';
 interface AdminReviewTabProps {
   projects: AppProject[];
   onRefresh: () => void;
+  focusedAppId?: string | null;
 }
 
 const REJECTION_CATEGORIES = [
@@ -43,9 +44,9 @@ const REJECTION_CATEGORIES = [
   'Other',
 ];
 
-export const AdminReviewTab: React.FC<AdminReviewTabProps> = ({ projects, onRefresh }) => {
+export const AdminReviewTab: React.FC<AdminReviewTabProps> = ({ projects, onRefresh, focusedAppId }) => {
   const [localProjects, setLocalProjects] = useState<AppProject[]>(projects);
-  const [filter, setFilter] = useState<'pending' | 'changes_required' | 'all'>('pending');
+  const [filter, setFilter] = useState<'pending' | 'changes_required' | 'all'>(focusedAppId ? 'all' : 'pending');
   const [search, setSearch] = useState('');
   const [selectedApp, setSelectedApp] = useState<AppProject | null>(null);
 
@@ -63,6 +64,16 @@ export const AdminReviewTab: React.FC<AdminReviewTabProps> = ({ projects, onRefr
   useEffect(() => {
     setLocalProjects(projects);
   }, [projects]);
+
+  useEffect(() => {
+    if (!focusedAppId) return;
+    setFilter('all');
+    const timer = setTimeout(() => {
+      const el = document.getElementById(`review-card-${focusedAppId}`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [focusedAppId]);
 
   useEffect(() => {
     if (feedback) {
@@ -364,7 +375,11 @@ export const AdminReviewTab: React.FC<AdminReviewTabProps> = ({ projects, onRefr
             <div
               key={app.id}
               id={`review-card-${app.id}`}
-              className="p-5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-slate-700/80 transition-all space-y-4"
+              className={`p-5 rounded-2xl bg-slate-900 border transition-all space-y-4 ${
+                focusedAppId === app.id
+                  ? 'border-amber-500/80 ring-2 ring-amber-500/20'
+                  : 'border-slate-800 hover:border-slate-700/80'
+              }`}
             >
               {/* Card Header */}
               <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">

@@ -15,6 +15,7 @@ import {
   UserCheck,
   Activity,
   ChevronRight,
+  X,
 } from 'lucide-react';
 
 export type AdminTab =
@@ -40,6 +41,8 @@ interface AdminSidebarProps {
   openReportsCount?: number;
   pendingAppealsCount?: number;
   isSuperAdmin?: boolean;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
 }
 
 export const AdminSidebar: React.FC<AdminSidebarProps> = ({
@@ -49,6 +52,8 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
   openReportsCount = 0,
   pendingAppealsCount = 0,
   isSuperAdmin = true,
+  mobileOpen = false,
+  onCloseMobile,
 }) => {
   const navSections = [
     {
@@ -107,60 +112,100 @@ export const AdminSidebar: React.FC<AdminSidebarProps> = ({
     },
   ];
 
-  return (
-    <aside className="w-64 shrink-0 bg-slate-900 border-r border-slate-800 p-4 min-h-[calc(100vh-4rem)] flex flex-col justify-between">
-      <div className="space-y-6">
-        {navSections.map((section, sIdx) => (
-          <div key={sIdx} className="space-y-1.5">
-            <div className="px-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-              {section.group}
-            </div>
-            <div className="space-y-0.5">
-              {section.items.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    id={`admin-nav-${item.id}`}
-                    onClick={() => onSelectTab(item.id)}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-all ${
-                      isActive
-                        ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold shadow-xs'
-                        : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/80'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <Icon className={`w-4 h-4 ${isActive ? 'text-amber-400' : 'text-slate-400'}`} />
-                      <span>{item.label}</span>
-                    </div>
-
-                    {item.badge !== undefined ? (
-                      <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${item.badgeColor || 'bg-slate-800 text-slate-300'}`}>
-                        {item.badge}
-                      </span>
-                    ) : (
-                      isActive && <ChevronRight className="w-3.5 h-3.5 text-amber-400/60" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+  const sidebarContent = (
+    <div className="space-y-6">
+      {navSections.map((section, sIdx) => (
+        <div key={sIdx} className="space-y-1.5">
+          <div className="px-3 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+            {section.group}
           </div>
-        ))}
-      </div>
+          <div className="space-y-0.5">
+            {section.items.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  id={`admin-nav-${item.id}`}
+                  onClick={() => {
+                    onSelectTab(item.id);
+                    onCloseMobile?.();
+                  }}
+                  className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-all ${
+                    isActive
+                      ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold shadow-xs'
+                      : 'text-slate-400 hover:text-slate-100 hover:bg-slate-800/80'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Icon className={`w-4 h-4 ${isActive ? 'text-amber-400' : 'text-slate-400'}`} />
+                    <span>{item.label}</span>
+                  </div>
 
-      <div className="mt-8 pt-4 border-t border-slate-800/80 px-2">
-        <div className="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 text-[11px] text-slate-400 space-y-1">
-          <div className="flex items-center justify-between text-slate-300 font-medium">
-            <span>Admin Guard</span>
-            <span className="text-[10px] text-emerald-400">ACTIVE</span>
+                  {item.badge !== undefined ? (
+                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${item.badgeColor || 'bg-slate-800 text-slate-300'}`}>
+                      {item.badge}
+                    </span>
+                  ) : (
+                    isActive && <ChevronRight className="w-3.5 h-3.5 text-amber-400/60" />
+                  )}
+                </button>
+              );
+            })}
           </div>
-          <p className="text-[10px] text-slate-500 leading-normal">
-            Every state mutation is recorded in append-only audit storage.
-          </p>
         </div>
+      ))}
+    </div>
+  );
+
+  const sidebarFooter = (
+    <div className="mt-8 pt-4 border-t border-slate-800/80 px-2">
+      <div className="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 text-[11px] text-slate-400 space-y-1">
+        <div className="flex items-center justify-between text-slate-300 font-medium">
+          <span>Admin Guard</span>
+          <span className="text-[10px] text-emerald-400">ACTIVE</span>
+        </div>
+        <p className="text-[10px] text-slate-500 leading-normal">
+          Every state mutation is recorded in append-only audit storage.
+        </p>
       </div>
-    </aside>
+    </div>
+  );
+
+  return (
+    <>
+      <aside className="hidden md:flex w-64 shrink-0 bg-slate-900 border-r border-slate-800 p-4 min-h-[calc(100vh-4rem)] flex-col justify-between">
+        {sidebarContent}
+        {sidebarFooter}
+      </aside>
+
+      {mobileOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 flex bg-slate-950/75 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onCloseMobile?.();
+          }}
+        >
+          <aside className="w-72 max-w-[85vw] h-full bg-slate-900 border-r border-slate-800 p-4 overflow-y-auto flex flex-col justify-between shadow-2xl">
+            <div>
+              <div className="flex items-center justify-between pb-3 mb-4 border-b border-slate-800">
+                <span className="text-xs font-bold uppercase tracking-wider text-amber-400">
+                  Admin Navigation
+                </span>
+                <button
+                  type="button"
+                  onClick={onCloseMobile}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              {sidebarContent}
+            </div>
+            {sidebarFooter}
+          </aside>
+        </div>
+      )}
+    </>
   );
 };

@@ -43,6 +43,7 @@ export interface UserProfile {
   lastLogin?: string;
   twoFactorEnabled?: boolean;
   emailVerified?: boolean;
+  internalNotes?: InternalAdminNote[];
 }
 
 export interface InternalAdminNote {
@@ -273,10 +274,26 @@ export interface SecurityEvent {
     | 'password_reset_success'
     | 'email_verification';
   severity: 'low' | 'medium' | 'high' | 'critical';
+  target?: string;
   details: string;
   ipAddress: string;
   timestamp: string;
   resolved: boolean;
+}
+
+export interface UserWarning {
+  id: string;
+  userId: string;
+  userEmail: string;
+  appId?: string;
+  appName?: string;
+  severity: 'warning' | 'critical';
+  title: string;
+  message: string;
+  issuedByAdminId: string;
+  issuedByAdminEmail: string;
+  createdAt: string;
+  acknowledgedAt?: string;
 }
 
 export interface PlatformSettings {

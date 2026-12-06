@@ -30,8 +30,9 @@ export const AdminAnnouncementsTab: React.FC<AdminAnnouncementsTabProps> = ({ an
     e.preventDefault();
     if (!title.trim() || !message.trim()) return;
     setCreating(true);
+    setError(null);
     try {
-      await api.createAnnouncement({ title: title.trim(), message: message.trim(), type, active });
+      await api.createAnnouncement({ title: title.trim(), message: message.trim(), type, isActive: active } as any);
       setTitle('');
       setMessage('');
       setShowCreate(false);
@@ -74,6 +75,18 @@ export const AdminAnnouncementsTab: React.FC<AdminAnnouncementsTabProps> = ({ an
         </button>
       </div>
 
+      {error && (
+        <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-rose-200 text-xs flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{error}</span>
+          </div>
+          <button type="button" onClick={() => setError(null)} className="text-rose-300 hover:text-white">
+            ✕
+          </button>
+        </div>
+      )}
+
       {/* Announcements List */}
       <div className="space-y-3">
         {announcements.length === 0 ? (
@@ -107,7 +120,7 @@ export const AdminAnnouncementsTab: React.FC<AdminAnnouncementsTabProps> = ({ an
                     <span className="text-[10px] uppercase font-mono px-1.5 py-0.2 rounded bg-slate-800 text-slate-400">
                       {item.type}
                     </span>
-                    {item.active && (
+                    {(item.isActive ?? item.active) && (
                       <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-emerald-950 text-emerald-400">
                         LIVE
                       </span>

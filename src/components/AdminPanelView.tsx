@@ -32,12 +32,15 @@ import { AdminHealthTab } from './admin/AdminHealthTab';
 interface AdminPanelViewProps {
   currentUser: UserProfile | null;
   onBackToDashboard: () => void;
+  onPreviewApp?: (app: AppProject) => void;
 }
 
-export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onBackToDashboard }) => {
+export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onBackToDashboard, onPreviewApp }) => {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [focusedReviewAppId, setFocusedReviewAppId] = useState<string | null>(null);
 
   // Platform Data Repositories
   const [stats, setStats] = useState<AdminStats | null>(null);
@@ -131,6 +134,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
         onRefresh={handleManualRefresh}
         isRefreshing={refreshing}
         onNavigateTab={(tab) => setActiveTab(tab)}
+        onToggleSidebar={() => setMobileSidebarOpen((v) => !v)}
       />
 
       {/* Main Workspace Layout */}
@@ -143,10 +147,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
           openReportsCount={openReportsCount}
           pendingAppealsCount={pendingAppealsCount}
           isSuperAdmin={isSuperAdmin}
+          mobileOpen={mobileSidebarOpen}
+          onCloseMobile={() => setMobileSidebarOpen(false)}
         />
 
         {/* Dynamic Center Canvas */}
-        <main className="flex-1 overflow-y-auto p-6 bg-slate-950">
+        <main className="flex-1 overflow-y-auto p-4 sm:p-6 bg-slate-950">
           <div className="max-w-7xl mx-auto">
             {loading && !stats ? (
               <div className="flex flex-col items-center justify-center py-24 text-slate-400 space-y-3">
@@ -169,6 +175,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
                   <AdminReviewTab
                     projects={projects}
                     onRefresh={handleManualRefresh}
+                    focusedAppId={focusedReviewAppId}
                   />
                 )}
 
@@ -177,6 +184,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
                     users={users}
                     onRefresh={handleManualRefresh}
                     isSuperAdmin={isSuperAdmin}
+                    currentUserRole={currentUser?.role}
+                    currentUserId={currentUser?.id}
                   />
                 )}
 
@@ -184,24 +193,19 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({ currentUser, onB
                   <AdminAppsTab
                     apps={projects}
                     onRefresh={handleManualRefresh}
+                    onPreviewApp={onPreviewApp}
                     onOpenReview={(app) => {
+                      setFocusedReviewAppId(app.id);
                       setActiveTab('review');
                     }}
                   />
                 )}
 
-                {activeTab === 'reports' && (
+                {(activeTab === 'reports' || activeTab === 'appeals') && (
                   <AdminReportsTab
                     reports={reports}
                     appeals={appeals}
-                    onRefresh={handleManualRefresh}
-                  />
-                )}
-
-                {activeTab === 'appeals' && (
-                  <AdminReportsTab
-                    reports={reports}
-                    appeals={appeals}
+                    initialSubTab={activeTab === 'appeals' ? 'appeals' : 'reports'}
                     onRefresh={handleManualRefresh}
                   />
                 )}

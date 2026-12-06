@@ -6,6 +6,7 @@ import { AppWizard } from './components/AppWizard';
 import { BuildQueueView } from './components/BuildQueueView';
 import { BuildsHistoryView } from './components/BuildsHistoryView';
 import { AdminPanelView } from './components/AdminPanelView';
+import { AdminOverviewDashboard } from './components/AdminOverviewDashboard';
 import { DocsView } from './components/DocsView';
 import { PrivacySecurityView } from './components/PrivacySecurityView';
 import { AuthModal } from './components/AuthModal';
@@ -13,8 +14,14 @@ import { MobileDevicePreview } from './components/MobileDevicePreview';
 import { api } from './lib/api';
 import { supabase } from './lib/supabase';
 import { downloadProjectPackage, resolveSharedProjectForQrDownload } from './lib/packageDownloader';
-import { AppProject, BuildJob, Platform, BuildFormat, UserProfile } from './types';
-import { Smartphone, X, ShieldAlert, Heart, Download, CheckCircle2 } from 'lucide-react';
+import { AppProject, BuildJob, Platform, BuildFormat, UserProfile, UserWarning } from './types';
+import { Smartphone, X, ShieldAlert, Heart, Download, CheckCircle2, AlertTriangle } from 'lucide-react';
+
+const isStaffUser = (u: UserProfile | null | undefined): boolean =>
+  Boolean(u && ['super_admin', 'admin', 'moderator'].includes(u.role));
+
+const defaultHomeForUser = (u: UserProfile | null | undefined): string =>
+  isStaffUser(u) ? 'dashboard' : 'my_apps';
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
@@ -39,6 +46,8 @@ export default function App() {
     error?: string;
   } | null>(null);
   const [appError, setAppError] = useState<string | null>(null);
+  const [accountWarnings, setAccountWarnings] = useState<UserWarning[]>([]);
+  const [acknowledgingWarningId, setAcknowledgingWarningId] = useState<string | null>(null);
 
   useEffect(() => {
     pendingConvertUrlRef.current = pendingConvertUrl;
@@ -269,7 +278,7 @@ export default function App() {
         const user = await api.getCurrentUser();
         if (!cancelled && user) {
           setCurrentUser(user);
-          setActiveTab((prev) => (prev === 'landing' ? 'dashboard' : prev));
+          setActiveTab((prev) => (prev === 'landing' ? defaultHomeForUser(user) : prev));
         }
       } catch (err) {
         console.warn('Auth initialization note:', err);
@@ -303,7 +312,11 @@ export default function App() {
               setEditingProject(createPresetDraftProject(target));
               setActiveTab('wizard');
             } else {
-              setActiveTab((prev) => (prev === 'wizard' || prev === 'admin' ? prev : 'dashboard'));
+              setActiveTab((prev) =>
+                prev === 'wizard' || (prev === 'admin' && isStaffUser(synced.user))
+                  ? prev
+                  : defaultHomeForUser(synced.user)
+              );
             }
             setIsAuthModalOpen(false);
           }
@@ -340,12 +353,41 @@ export default function App() {
     }
   };
 
-  useEffect(() => {
-    if (currentUser) {
-      refreshProjects(currentUser);
-      refreshBuilds(currentUser);
+  const refreshWarnings = async (targetUser: UserProfile | null = currentUser) => {
+    if (!targetUser) return;
+    try {
+      const items = await api.getMyWarnings();
+      setAccountWarnings(items.filter((w) => !w.acknowledgedAt));
+    } catch {
+      // ignore
     }
+  };
+
+  useEffect(() => {
+    if (!currentUser) {
+      setAccountWarnings([]);
+      return;
+    }
+    refreshProjects(currentUser);
+    refreshBuilds(currentUser);
+    refreshWarnings(currentUser);
+
+    const interval = setInterval(() => refreshWarnings(currentUser), 20000);
+    const onFocus = () => refreshWarnings(currentUser);
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('focus', onFocus);
+    };
   }, [currentUser?.id, currentUser?.email]);
+
+  // Enforce role separation: regular users cannot access admin-only dashboard or admin console
+  useEffect(() => {
+    if (!currentUser) return;
+    if (!isStaffUser(currentUser) && (activeTab === 'dashboard' || activeTab === 'admin')) {
+      setActiveTab('my_apps');
+    }
+  }, [currentUser, activeTab]);
 
   const createPresetDraftProject = (presetUrl?: string): AppProject | null => {
     if (!presetUrl) return null;
@@ -429,10 +471,11 @@ export default function App() {
       setEditingProject(createPresetDraftProject(target));
       setActiveTab('wizard');
     } else {
-      setActiveTab('dashboard');
+      setActiveTab(defaultHomeForUser(user));
     }
     refreshProjects(user);
     refreshBuilds(user);
+    refreshWarnings(user);
   };
 
   const handleLogout = async () => {
@@ -444,6 +487,7 @@ export default function App() {
     setPreviewingProject(null);
     setActiveBuildId(null);
     setAppError(null);
+    setAccountWarnings([]);
     setActiveTab('landing');
     setProjects([]);
     setBuilds([]);
@@ -645,8 +689,17 @@ export default function App() {
           />
         )}
 
-        {/* DASHBOARD / MY APPS */}
-        {(activeTab === 'dashboard' || activeTab === 'my_apps') && (
+        {/* ADMIN-ONLY PLATFORM DASHBOARD (User Name + App directory with Check, Download, Warn, Delete) */}
+        {activeTab === 'dashboard' && isStaffUser(currentUser) && currentUser && (
+          <AdminOverviewDashboard
+            currentUser={currentUser}
+            onPreviewApp={(proj) => setPreviewingProject(proj)}
+            onRefreshUserProjects={() => refreshProjects()}
+          />
+        )}
+
+        {/* MY APPS (Regular User Workspace + Staff Personal Apps) */}
+        {activeTab === 'my_apps' && (
           <DashboardView
             projects={projects}
             currentUserEmail={currentUser?.email}
@@ -678,7 +731,7 @@ export default function App() {
               refreshProjects();
             }}
             onStartBuild={handleStartBuild}
-            onCancel={() => setActiveTab('dashboard')}
+            onCancel={() => setActiveTab(defaultHomeForUser(currentUser))}
             onPreviewApp={(proj) => setPreviewingProject(proj)}
           />
         )}
@@ -687,7 +740,7 @@ export default function App() {
         {activeTab === 'build_queue' && activeBuildId && (
           <BuildQueueView
             buildId={activeBuildId}
-            onBackToDashboard={() => setActiveTab('dashboard')}
+            onBackToDashboard={() => setActiveTab(defaultHomeForUser(currentUser))}
             onEditProject={(pid) => {
               const proj = projects.find((p) => p.id === pid);
               if (proj) handleEditApp(proj);
@@ -710,10 +763,11 @@ export default function App() {
         {/* DEDICATED ADMIN CONSOLE */}
         {activeTab === 'admin' &&
           currentUser &&
-          ['super_admin', 'admin', 'moderator'].includes(currentUser.role) && (
+          isStaffUser(currentUser) && (
             <AdminPanelView
               currentUser={currentUser}
               onBackToDashboard={() => setActiveTab('dashboard')}
+              onPreviewApp={(proj) => setPreviewingProject(proj)}
             />
           )}
 
@@ -730,7 +784,7 @@ export default function App() {
 
         {/* PRIVACY & SECURITY POLICY */}
         {activeTab === 'privacy' && (
-          <PrivacySecurityView onBack={() => setActiveTab(currentUser ? 'dashboard' : 'landing')} />
+          <PrivacySecurityView onBack={() => setActiveTab(currentUser ? defaultHomeForUser(currentUser) : 'landing')} />
         )}
       </main>
 
@@ -788,6 +842,104 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Admin Warning Popup Modal for User Account */}
+      {currentUser && accountWarnings.length > 0 && (() => {
+        const activeWarning = accountWarnings[0];
+        const isCritical = activeWarning.severity === 'critical';
+        return (
+          <div
+            id="user-warning-popup-modal"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-in fade-in"
+          >
+            <div className="relative w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100">
+              <div
+                className={`px-6 py-4 border-b flex items-center justify-between gap-3 ${
+                  isCritical
+                    ? 'bg-rose-50 dark:bg-rose-950/70 border-rose-200 dark:border-rose-800/70'
+                    : 'bg-amber-50 dark:bg-amber-950/60 border-amber-200 dark:border-amber-800/70'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div
+                    className={`p-2 rounded-xl shrink-0 ${
+                      isCritical
+                        ? 'bg-rose-600 text-white'
+                        : 'bg-amber-500 text-slate-950'
+                    }`}
+                  >
+                    <ShieldAlert className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <span
+                      className={`text-[10px] font-bold uppercase tracking-wider ${
+                        isCritical ? 'text-rose-700 dark:text-rose-300' : 'text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {isCritical ? 'Critical Policy Notice' : 'Administrator Warning'}
+                    </span>
+                    <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
+                      {activeWarning.title}
+                    </h3>
+                  </div>
+                </div>
+
+                {accountWarnings.length > 1 && (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-900/10 dark:bg-white/10 shrink-0">
+                    1 of {accountWarnings.length}
+                  </span>
+                )}
+              </div>
+
+              <div className="p-6 space-y-4">
+                {activeWarning.appName && (
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
+                    <Smartphone className="w-3.5 h-3.5 text-indigo-500" />
+                    <span>App: {activeWarning.appName}</span>
+                  </div>
+                )}
+
+                <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
+                  {activeWarning.message}
+                </div>
+
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center justify-between">
+                  <span>Issued by Web2App Moderation Team</span>
+                  <span>{new Date(activeWarning.createdAt).toLocaleString()}</span>
+                </div>
+
+                <div className="pt-2 flex items-center justify-end">
+                  <button
+                    id="acknowledge-user-warning-btn"
+                    type="button"
+                    disabled={acknowledgingWarningId === activeWarning.id}
+                    onClick={async () => {
+                      setAcknowledgingWarningId(activeWarning.id);
+                      try {
+                        await api.acknowledgeWarning(activeWarning.id);
+                        setAccountWarnings((prev) => prev.filter((w) => w.id !== activeWarning.id));
+                      } catch (err: any) {
+                        setAppError(err?.message || 'Could not acknowledge warning.');
+                      } finally {
+                        setAcknowledgingWarningId(null);
+                      }
+                    }}
+                    className={`w-full sm:w-auto px-5 py-2.5 rounded-xl text-xs font-bold shadow-sm transition-colors cursor-pointer disabled:opacity-50 ${
+                      isCritical
+                        ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                        : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                    }`}
+                  >
+                    {acknowledgingWarningId === activeWarning.id
+                      ? 'Confirming...'
+                      : 'Acknowledge & Dismiss'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Global Auth Modal */}
       <AuthModal

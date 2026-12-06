@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Flag,
   RotateCcw,
@@ -10,6 +10,7 @@ import {
   ShieldAlert,
   Search,
   ExternalLink,
+  X,
 } from 'lucide-react';
 import { ReportItem, AppAppeal } from '../../types';
 import { api } from '../../lib/api';
@@ -17,19 +18,51 @@ import { api } from '../../lib/api';
 interface AdminReportsTabProps {
   reports: ReportItem[];
   appeals: AppAppeal[];
+  initialSubTab?: 'reports' | 'appeals';
   onRefresh: () => void;
 }
 
-export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({ reports, appeals, onRefresh }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'reports' | 'appeals'>('reports');
+export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({
+  reports,
+  appeals,
+  initialSubTab = 'reports',
+  onRefresh,
+}) => {
+  const [activeSubTab, setActiveSubTab] = useState<'reports' | 'appeals'>(initialSubTab);
   const [search, setSearch] = useState('');
   const [selectedReport, setSelectedReport] = useState<ReportItem | null>(null);
   const [resolutionNote, setResolutionNote] = useState('');
   const [resolving, setResolving] = useState(false);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [appealError, setAppealError] = useState<string | null>(null);
 
   // Appeal resolution state
   const [selectedAppeal, setSelectedAppeal] = useState<AppAppeal | null>(null);
   const [appealResponse, setAppealResponse] = useState('');
+
+  useEffect(() => {
+    setActiveSubTab(initialSubTab);
+  }, [initialSubTab]);
+
+  const q = search.trim().toLowerCase();
+  const filteredReports = q
+    ? reports.filter(
+        (r) =>
+          r.appName.toLowerCase().includes(q) ||
+          r.reason.toLowerCase().includes(q) ||
+          (r.reporterEmail && r.reporterEmail.toLowerCase().includes(q)) ||
+          (r.reportedUserEmail && r.reportedUserEmail.toLowerCase().includes(q))
+      )
+    : reports;
+
+  const filteredAppeals = q
+    ? appeals.filter(
+        (a) =>
+          a.appName.toLowerCase().includes(q) ||
+          a.reason.toLowerCase().includes(q) ||
+          a.userEmail.toLowerCase().includes(q)
+      )
+    : appeals;
 
   const handleUpdateReportStatus = async (reportId: string, status: ReportItem['status']) => {
     setResolving(true);
@@ -37,9 +70,10 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({ reports, appea
       await api.updateReportStatus(reportId, status, resolutionNote || undefined);
       setSelectedReport(null);
       setResolutionNote('');
+      setFeedback({ type: 'success', message: `Report status updated to "${status}".` });
       onRefresh();
     } catch (err: any) {
-      alert('Failed to update report: ' + err.message);
+      setFeedback({ type: 'error', message: 'Failed to update report: ' + (err?.message || 'Error') });
     } finally {
       setResolving(false);
     }
@@ -47,17 +81,19 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({ reports, appea
 
   const handleResolveAppeal = async (appealId: string, status: 'approved' | 'rejected') => {
     if (!appealResponse.trim()) {
-      alert('Please provide an administrative response note for the user appeal.');
+      setAppealError('Please provide an administrative response note for the user appeal.');
       return;
     }
+    setAppealError(null);
     setResolving(true);
     try {
       await api.resolveAppeal(appealId, status, appealResponse.trim());
       setSelectedAppeal(null);
       setAppealResponse('');
+      setFeedback({ type: 'success', message: `Appeal ${status}. Developer notified.` });
       onRefresh();
     } catch (err: any) {
-      alert('Failed to resolve appeal: ' + err.message);
+      setAppealError('Failed to resolve appeal: ' + (err?.message || 'Error'));
     } finally {
       setResolving(false);
     }
@@ -77,7 +113,7 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({ reports, appea
           </p>
         </div>
 
-        <div className="flex rounded-xl bg-slate-900 border border-slate-800 p-1 text-xs">
+        <div className="flex rounded-xl bg-slate-900 border border-slate-800 p-1 text-xs self-start sm:self-auto">
           <button
             onClick={() => setActiveSubTab('reports')}
             className={`px-3.5 py-1.5 rounded-lg font-medium transition-colors ${
@@ -101,6 +137,33 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({ reports, appea
         </div>
       </div>
 
+      {feedback && (
+        <div
+          className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+            feedback.type === 'success'
+              ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-200'
+              : 'bg-rose-950/70 border-rose-500/40 text-rose-200'
+          }`}
+        >
+          <span>{feedback.message}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="text-slate-300 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Search Bar */}
+      <div className="relative max-w-md">
+        <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder={`Search ${activeSubTab === 'reports' ? 'reports' : 'appeals'} by app, reason, or email...`}
+          className="w-full pl-9 pr-3 py-2 text-xs bg-slate-900 border border-slate-800 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-rose-500/50"
+        />
+      </div>
+
       {activeSubTab === 'reports' ? (
         /* Abuse Reports Queue */
         <div className="space-y-4">
@@ -118,14 +181,14 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({ reports, appea
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
-                  {reports.length === 0 ? (
+                  {filteredReports.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="px-4 py-8 text-center text-slate-500 text-xs">
-                        No abuse reports submitted. Everything is clear.
+                        No abuse reports match the current filter.
                       </td>
                     </tr>
                   ) : (
-                    reports.map((rep) => (
+                    filteredReports.map((rep) => (
                       <tr key={rep.id} className="hover:bg-slate-850/60 transition-colors">
                         <td className="px-4 py-3 font-semibold text-white">
                           <div>{rep.appName}</div>
@@ -205,14 +268,14 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({ reports, appea
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60">
-                  {appeals.length === 0 ? (
+                  {filteredAppeals.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="px-4 py-8 text-center text-slate-500 text-xs">
-                        No pending developer appeals at this time.
+                        No developer appeals match the current filter.
                       </td>
                     </tr>
                   ) : (
-                    appeals.map((appeal) => (
+                    filteredAppeals.map((appeal) => (
                       <tr key={appeal.id} className="hover:bg-slate-850/60 transition-colors">
                         <td className="px-4 py-3 font-semibold text-white">
                           <div>{appeal.appName}</div>
@@ -249,7 +312,7 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({ reports, appea
                         </td>
 
                         <td className="px-4 py-3 text-[11px] text-slate-400">
-                          {new Date(appeal.createdAt).toLocaleDateString([], { month: 'short', day: 'numeric' })}
+                          {new Date(appeal.submittedAt || (appeal as any).createdAt || Date.now()).toLocaleDateString([], { month: 'short', day: 'numeric' })}
                         </td>
 
                         <td className="px-4 py-3 text-right">
@@ -257,6 +320,7 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({ reports, appea
                             onClick={() => {
                               setSelectedAppeal(appeal);
                               setAppealResponse(appeal.adminResponse || '');
+                              setAppealError(null);
                             }}
                             className="px-3 py-1 rounded-lg text-xs font-semibold bg-sky-600/20 hover:bg-sky-600/30 text-sky-300 border border-sky-500/40 transition-colors"
                           >
@@ -363,10 +427,16 @@ export const AdminReportsTab: React.FC<AdminReportsTabProps> = ({ reports, appea
               <textarea
                 rows={4}
                 value={appealResponse}
-                onChange={(e) => setAppealResponse(e.target.value)}
+                onChange={(e) => {
+                  setAppealResponse(e.target.value);
+                  if (appealError) setAppealError(null);
+                }}
                 placeholder="Explain the review decision to the developer..."
                 className="w-full px-3 py-2 text-xs bg-slate-950 border border-slate-800 rounded-xl text-white placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-sky-500"
               />
+              {appealError && (
+                <p className="text-xs text-rose-400 mt-1.5">{appealError}</p>
+              )}
             </div>
 
             <div className="mt-5 flex items-center justify-between">

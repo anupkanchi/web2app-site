@@ -15,22 +15,30 @@ import {
   Globe,
   Radio,
   FileCode,
+  Download,
+  X,
 } from 'lucide-react';
 import { AppProject } from '../../types';
 import { api } from '../../lib/api';
 import { AdminConfirmModal } from './AdminConfirmModal';
+import { DownloadModal } from '../DownloadModal';
+import { SendWarningModal } from '../SendWarningModal';
 
 interface AdminAppsTabProps {
   apps: AppProject[];
   onRefresh: () => void;
   onOpenReview: (app: AppProject) => void;
+  onPreviewApp?: (app: AppProject) => void;
 }
 
-export const AdminAppsTab: React.FC<AdminAppsTabProps> = ({ apps, onRefresh, onOpenReview }) => {
+export const AdminAppsTab: React.FC<AdminAppsTabProps> = ({ apps, onRefresh, onOpenReview, onPreviewApp }) => {
   const [search, setSearch] = useState('');
   const [platformFilter, setPlatformFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [selectedAppForDrawer, setSelectedAppForDrawer] = useState<AppProject | null>(null);
+  const [downloadApp, setDownloadApp] = useState<AppProject | null>(null);
+  const [warnApp, setWarnApp] = useState<AppProject | null>(null);
+  const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // Delete Modal
   const [deleteModal, setDeleteModal] = useState<{
@@ -49,7 +57,9 @@ export const AdminAppsTab: React.FC<AdminAppsTabProps> = ({ apps, onRefresh, onO
       return (
         app.appName.toLowerCase().includes(q) ||
         app.websiteUrl.toLowerCase().includes(q) ||
-        (app.userEmail && app.userEmail.toLowerCase().includes(q))
+        (app.userEmail && app.userEmail.toLowerCase().includes(q)) ||
+        (app.androidConfig?.packageName && app.androidConfig.packageName.toLowerCase().includes(q)) ||
+        (app.iosConfig?.bundleId && app.iosConfig.bundleId.toLowerCase().includes(q))
       );
     }
     return true;
@@ -58,14 +68,16 @@ export const AdminAppsTab: React.FC<AdminAppsTabProps> = ({ apps, onRefresh, onO
   const handleDeleteApp = async (reason?: string) => {
     if (!deleteModal.app) return;
     try {
-      await api.adminDeleteApp(deleteModal.app.id, reason);
+      const target = deleteModal.app;
+      await api.adminDeleteApp(target.id, reason);
       setDeleteModal({ isOpen: false, app: null });
-      if (selectedAppForDrawer?.id === deleteModal.app.id) {
+      if (selectedAppForDrawer?.id === target.id) {
         setSelectedAppForDrawer(null);
       }
+      setFeedback({ type: 'success', message: `Deleted application "${target.appName}".` });
       onRefresh();
     } catch (err: any) {
-      alert('Failed to delete app: ' + err.message);
+      setFeedback({ type: 'error', message: 'Failed to delete app: ' + (err?.message || 'Error') });
     }
   };
 
@@ -87,6 +99,21 @@ export const AdminAppsTab: React.FC<AdminAppsTabProps> = ({ apps, onRefresh, onO
         </div>
       </div>
 
+      {feedback && (
+        <div
+          className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+            feedback.type === 'success'
+              ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-200'
+              : 'bg-rose-950/70 border-rose-500/40 text-rose-200'
+          }`}
+        >
+          <span>{feedback.message}</span>
+          <button type="button" onClick={() => setFeedback(null)} className="text-slate-300 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {/* Filter and Search */}
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">
@@ -107,6 +134,7 @@ export const AdminAppsTab: React.FC<AdminAppsTabProps> = ({ apps, onRefresh, onO
             className="px-3 py-2 text-xs bg-slate-900 border border-slate-800 rounded-xl text-white focus:outline-none"
           >
             <option value="all">All Platforms</option>
+            <option value="both">Android &amp; iOS</option>
             <option value="android">Android</option>
             <option value="ios">iOS</option>
           </select>
@@ -224,6 +252,32 @@ export const AdminAppsTab: React.FC<AdminAppsTabProps> = ({ apps, onRefresh, onO
 
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       <div className="flex items-center justify-end gap-1.5">
+                        {onPreviewApp && (
+                          <button
+                            onClick={() => onPreviewApp(app)}
+                            className="p-1.5 rounded-lg text-indigo-400 hover:bg-indigo-950/40 transition-colors"
+                            title="Check App in Simulator"
+                          >
+                            <Smartphone className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+
+                        <button
+                          onClick={() => setDownloadApp(app)}
+                          className="p-1.5 rounded-lg text-emerald-400 hover:bg-emerald-950/40 transition-colors"
+                          title="Download App Package"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          onClick={() => setWarnApp(app)}
+                          className="p-1.5 rounded-lg text-amber-400 hover:bg-amber-950/40 transition-colors"
+                          title="Warn App Owner"
+                        >
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                        </button>
+
                         <button
                           onClick={() => setSelectedAppForDrawer(app)}
                           className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors"
@@ -303,7 +357,8 @@ export const AdminAppsTab: React.FC<AdminAppsTabProps> = ({ apps, onRefresh, onO
               <div className="p-3 rounded-xl bg-slate-950 border border-slate-800">
                 <span className="text-slate-500 block text-[10px] uppercase">App Version</span>
                 <span className="font-mono text-slate-300 text-[11px]">
-                  v{selectedAppForDrawer.versionName} ({selectedAppForDrawer.versionCode})
+                  v{selectedAppForDrawer.androidConfig?.versionName || selectedAppForDrawer.iosConfig?.version || '1.0.0'} (
+                  {selectedAppForDrawer.androidConfig?.versionCode || selectedAppForDrawer.iosConfig?.buildNumber || 1})
                 </span>
               </div>
             </div>
@@ -326,33 +381,56 @@ export const AdminAppsTab: React.FC<AdminAppsTabProps> = ({ apps, onRefresh, onO
             </div>
 
             {/* Allowed Domains */}
-            <div className="space-y-2">
-              <h4 className="text-xs font-bold text-white uppercase tracking-wider text-slate-400">
-                Internal WebView Domain Allowlist
-              </h4>
-              <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-slate-300">
-                {selectedAppForDrawer.allowedDomains?.length ? (
-                  selectedAppForDrawer.allowedDomains.map((d, i) => (
-                    <div key={i} className="py-0.5">• {d}</div>
-                  ))
-                ) : (
-                  <span className="text-slate-500">Root website host only</span>
-                )}
-              </div>
-            </div>
+            {(() => {
+              const domains = selectedAppForDrawer.androidConfig?.allowedDomains?.length
+                ? selectedAppForDrawer.androidConfig.allowedDomains
+                : selectedAppForDrawer.iosConfig?.allowedDomains || [];
+              return (
+                <div className="space-y-2">
+                  <h4 className="text-xs font-bold text-white uppercase tracking-wider text-slate-400">
+                    Internal WebView Domain Allowlist
+                  </h4>
+                  <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono text-slate-300">
+                    {domains.length > 0 ? (
+                      domains.map((d, i) => (
+                        <div key={i} className="py-0.5">• {d}</div>
+                      ))
+                    ) : (
+                      <span className="text-slate-500">Root website host only</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Actions */}
-            <div className="pt-4 border-t border-slate-800 flex items-center justify-between">
-              <button
-                onClick={() => {
-                  const targetApp = selectedAppForDrawer;
-                  setSelectedAppForDrawer(null);
-                  onOpenReview(targetApp);
-                }}
-                className="px-4 py-2 text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl transition-colors"
-              >
-                Open in Review Queue
-              </button>
+            <div className="pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {onPreviewApp && (
+                  <button
+                    onClick={() => onPreviewApp(selectedAppForDrawer)}
+                    className="px-3 py-2 text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl transition-colors"
+                  >
+                    Check App
+                  </button>
+                )}
+                <button
+                  onClick={() => setDownloadApp(selectedAppForDrawer)}
+                  className="px-3 py-2 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl transition-colors"
+                >
+                  Download
+                </button>
+                <button
+                  onClick={() => {
+                    const targetApp = selectedAppForDrawer;
+                    setSelectedAppForDrawer(null);
+                    onOpenReview(targetApp);
+                  }}
+                  className="px-3 py-2 text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-xl transition-colors"
+                >
+                  Review Queue
+                </button>
+              </div>
 
               <button
                 onClick={() => setDeleteModal({ isOpen: true, app: selectedAppForDrawer })}
@@ -364,6 +442,35 @@ export const AdminAppsTab: React.FC<AdminAppsTabProps> = ({ apps, onRefresh, onO
           </div>
         </div>
       )}
+
+      {/* Download App Modal */}
+      {downloadApp && (
+        <DownloadModal
+          isOpen={Boolean(downloadApp)}
+          project={downloadApp}
+          onClose={() => setDownloadApp(null)}
+        />
+      )}
+
+      {/* Warn App Owner Modal */}
+      <SendWarningModal
+        isOpen={Boolean(warnApp)}
+        userName={warnApp?.developerName || warnApp?.userEmail || 'Developer'}
+        userEmail={warnApp?.userEmail || ''}
+        appName={warnApp?.appName}
+        onSend={async ({ title, message, severity }) => {
+          if (!warnApp) return;
+          await api.warnUser(warnApp.userId, {
+            title,
+            message,
+            severity,
+            appId: warnApp.id,
+            appName: warnApp.appName,
+          });
+          setFeedback({ type: 'success', message: `Warning sent to owner of "${warnApp.appName}".` });
+        }}
+        onClose={() => setWarnApp(null)}
+      />
 
       {/* Confirm Delete App Modal */}
       <AdminConfirmModal
