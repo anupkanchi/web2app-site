@@ -16,7 +16,6 @@ import {
   Code2,
   Lock,
   Eye,
-  QrCode,
   AlertCircle,
 } from 'lucide-react';
 import { MobileDevicePreview } from './MobileDevicePreview';
@@ -298,7 +297,7 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> Export Raw Kotlin &amp; Swift
             </span>
             <span className="flex items-center gap-1.5">
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> Live Interactive Simulator &amp; QR Test
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" /> Live Interactive Simulator
             </span>
           </div>
         </div>
@@ -323,8 +322,8 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
                   onClick={() => onPreviewModal(previewUrl, previewAppName)}
                   className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 text-indigo-600 dark:text-indigo-400 border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer shrink-0"
                 >
-                  <QrCode className="w-3.5 h-3.5" />
-                  <span>Open Preview Modal &amp; QR</span>
+                  <Eye className="w-3.5 h-3.5" />
+                  <span>Open Simulator Modal</span>
                 </button>
               )}
             </div>
@@ -335,7 +334,10 @@ export const LandingPageView: React.FC<LandingPageViewProps> = ({
               targetPlatform="both"
               splashBg="#0F172A"
               validationResult={previewValidation}
-              allowAppDownloadQr={Boolean(isLoggedIn)}
+              simulatorOnly={true}
+              allowQr={false}
+              allowAppDownloadQr={false}
+              defaultShowQr={false}
               onOpenModal={onPreviewModal ? () => onPreviewModal(previewUrl, previewAppName) : undefined}
               className="w-full max-w-2xl"
             />

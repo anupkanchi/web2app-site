@@ -48,8 +48,17 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
   const [qrShareId, setQrShareId] = useState<string | undefined>(undefined);
   const [qrCopied, setQrCopied] = useState(false);
 
+  const isBuiltProject = Boolean(
+    project?.id &&
+      project.id !== 'draft' &&
+      (project.status === 'ready' || project.status === 'build_successful')
+  );
+
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !isBuiltProject) {
+      setQrShareId(undefined);
+      return;
+    }
     let cancelled = false;
     registerShareableProjectSnapshot(project)
       .then((sid) => {
@@ -61,6 +70,7 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
     };
   }, [
     isOpen,
+    isBuiltProject,
     project.id,
     project.appName,
     project.websiteUrl,
@@ -74,7 +84,10 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
   const qrFormatLabel = qrFormat === 'apk' ? '.APK' : qrFormat === 'aab' ? '.AAB' : 'iPhone / iOS';
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !isBuiltProject) {
+      setQrDataUrl('');
+      return;
+    }
     let cancelled = false;
     QRCode.toDataURL(shareableQrUrl, {
       width: 200,
@@ -91,7 +104,7 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, shareableQrUrl]);
+  }, [isOpen, isBuiltProject, shareableQrUrl]);
 
   if (!isOpen) return null;
 
@@ -198,7 +211,8 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
             </div>
           )}
 
-          {/* Scan QR to Download App (.APK / .AAB / iPhone iOS) Without Login */}
+          {/* Scan QR to Download App (.APK / .AAB / iPhone iOS) Without Login - built apps only */}
+          {isBuiltProject && (
           <div className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/60">
             <button
               type="button"
@@ -285,6 +299,7 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* Option 1: Android APK */}
           <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-400 dark:hover:border-emerald-600 bg-slate-50/60 dark:bg-slate-850/60 transition-all space-y-2.5">

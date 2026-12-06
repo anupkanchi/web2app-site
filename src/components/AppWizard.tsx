@@ -58,7 +58,7 @@ interface AppWizardProps {
   onSave: (project: AppProject) => void;
   onStartBuild: (projectId: string, platform: Platform, format?: BuildFormat) => void;
   onCancel: () => void;
-  onPreviewApp?: (project: AppProject) => void;
+  onPreviewApp?: (project: AppProject, options?: { simulatorOnly?: boolean }) => void;
 }
 
 export const AppWizard: React.FC<AppWizardProps> = ({
@@ -77,6 +77,7 @@ export const AppWizard: React.FC<AppWizardProps> = ({
   const [downloadingQuickApk, setDownloadingQuickApk] = useState(false);
   const [quickDownloadSuccess, setQuickDownloadSuccess] = useState(false);
   const [showInlinePreview, setShowInlinePreview] = useState(false);
+  const [inlineSimulatorOnly, setInlineSimulatorOnly] = useState(false);
   const [urlChecking, setUrlChecking] = useState(false);
   const [urlValidation, setUrlValidation] = useState<UrlValidationResult | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
@@ -601,8 +602,9 @@ export const AppWizard: React.FC<AppWizardProps> = ({
               id="wizard-test-simulator-btn"
               onClick={() => {
                 if (onPreviewApp) {
-                  onPreviewApp(project as AppProject);
+                  onPreviewApp(project as AppProject, { simulatorOnly: true });
                 } else {
+                  setInlineSimulatorOnly(true);
                   setShowInlinePreview(true);
                 }
               }}
@@ -788,8 +790,9 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                           id="wizard-step1-simulator-btn"
                           onClick={() => {
                             if (onPreviewApp) {
-                              onPreviewApp(project as AppProject);
+                              onPreviewApp(project as AppProject, { simulatorOnly: true });
                             } else {
+                              setInlineSimulatorOnly(true);
                               setShowInlinePreview(true);
                             }
                           }}
@@ -1952,8 +1955,9 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                       id="result-preview-btn"
                       onClick={() => {
                         if (onPreviewApp) {
-                          onPreviewApp(project as AppProject);
+                          onPreviewApp(project as AppProject, { simulatorOnly: false });
                         } else {
+                          setInlineSimulatorOnly(false);
                           setShowInlinePreview(true);
                         }
                       }}
@@ -2264,8 +2268,25 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                 versionCode={project.androidConfig?.versionCode}
                 projectId={project.id}
                 validationResult={urlValidation}
-                defaultShowQr={true}
-                allowAppDownloadQr={Boolean(currentUser)}
+                simulatorOnly={inlineSimulatorOnly}
+                allowQr={
+                  !inlineSimulatorOnly &&
+                  Boolean(
+                    project.id &&
+                      project.id !== 'draft' &&
+                      (project.status === 'ready' || project.status === 'build_successful')
+                  )
+                }
+                defaultShowQr={false}
+                allowAppDownloadQr={
+                  !inlineSimulatorOnly &&
+                  Boolean(currentUser) &&
+                  Boolean(
+                    project.id &&
+                      project.id !== 'draft' &&
+                      (project.status === 'ready' || project.status === 'build_successful')
+                  )
+                }
                 onClose={() => setShowInlinePreview(false)}
               />
             </div>

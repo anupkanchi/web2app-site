@@ -1190,8 +1190,213 @@ app.post('/api/validate-url', async (req: Request, res: Response) => {
 });
 
 // -------------------------------------------------------------
-// Live Mobile Simulator WebView Proxy
+// Live Mobile Simulator WebView Proxy & Resource Bridge
 // -------------------------------------------------------------
+function encodeProxyOrigin(origin: string): string {
+  return Buffer.from(origin, 'utf8').toString('base64url');
+}
+
+function decodeProxyOrigin(b64: string): string | null {
+  try {
+    const decoded = Buffer.from(b64, 'base64url').toString('utf8');
+    if (!/^https?:\/\/[^/\s]+$/i.test(decoded)) return null;
+    return isSafeExternalUrl(decoded) ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+function toProxiedResourceUrl(rawVal: string, baseUrl: string, targetOrigin: string): string {
+  const trimmed = rawVal.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('#') ||
+    trimmed.startsWith('/api/webview-res/') ||
+    trimmed.startsWith('/api/webview-proxy') ||
+    /^(?:data|blob|javascript|mailto|tel|sms|about):/i.test(trimmed)
+  ) {
+    return rawVal;
+  }
+  try {
+    const abs = new URL(trimmed, baseUrl);
+    if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return rawVal;
+    if (abs.origin === targetOrigin) {
+      return `/api/webview-res/${encodeProxyOrigin(abs.origin)}${abs.pathname}${abs.search}`;
+    }
+    return abs.toString();
+  } catch {
+    return rawVal;
+  }
+}
+
+function resolveAbsoluteNavUrl(rawVal: string, baseUrl: string): string {
+  const trimmed = rawVal.trim();
+  if (!trimmed || trimmed.startsWith('#') || /^(?:javascript|mailto|tel|sms|data|blob|about):/i.test(trimmed)) {
+    return rawVal;
+  }
+  try {
+    const abs = new URL(trimmed, baseUrl);
+    if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return rawVal;
+    return abs.toString();
+  } catch {
+    return rawVal;
+  }
+}
+
+function rewriteTagAttr(attrs: string, attrName: string, transform: (val: string) => string): string {
+  const dqRegex = new RegExp(`(\\b${attrName}\\s*=\\s*)"([^"]*)"`, 'i');
+  if (dqRegex.test(attrs)) {
+    return attrs.replace(dqRegex, (_m, prefix, val) => `${prefix}"${escapeHtml(transform(val))}"`);
+  }
+  const sqRegex = new RegExp(`(\\b${attrName}\\s*=\\s*)'([^']*)'`, 'i');
+  if (sqRegex.test(attrs)) {
+    return attrs.replace(sqRegex, (_m, prefix, val) => `${prefix}'${escapeHtml(transform(val))}'`);
+  }
+  return attrs;
+}
+
+function rewriteHtmlForProxy(rawHtml: string, finalUrl: string, targetOrigin: string): string {
+  let html = rawHtml;
+
+  // Strip base tags & meta CSP/XFO directives that conflict with same-origin simulator proxying
+  html = html.replace(/<base\b[^>]*>/gi, '');
+  html = html.replace(
+    /<meta[^>]*http-equiv\s*=\s*["']?(?:Content-Security-Policy|Content-Security-Policy-Report-Only|X-Frame-Options)["']?[^>]*>/gi,
+    ''
+  );
+
+  // Rewrite <script src=...>
+  html = html.replace(/<script\b([^>]*)>/gi, (_m, attrs: string) => {
+    let next = attrs
+      .replace(/\s+crossorigin(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
+      .replace(/\s+integrity(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
+      .replace(/\s+nonce(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '');
+    next = rewriteTagAttr(next, 'src', (val) => toProxiedResourceUrl(val, finalUrl, targetOrigin));
+    return `<script${next}>`;
+  });
+
+  // Rewrite <link href=...> (stylesheets, modulepreload, preload, icons, manifest)
+  html = html.replace(/<link\b([^>]*)>/gi, (full, attrs: string) => {
+    const relMatch = attrs.match(/\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const rel = (relMatch?.[1] || relMatch?.[2] || relMatch?.[3] || '').toLowerCase();
+    if (/\b(?:canonical|alternate|shortlink|pingback|dns-prefetch|preconnect|prev|next)\b/.test(rel)) {
+      return full;
+    }
+    let next = attrs
+      .replace(/\s+crossorigin(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
+      .replace(/\s+integrity(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '')
+      .replace(/\s+nonce(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '');
+    next = rewriteTagAttr(next, 'href', (val) => toProxiedResourceUrl(val, finalUrl, targetOrigin));
+    return `<link${next}>`;
+  });
+
+  // Rewrite media tags (img, source, video, audio)
+  html = html.replace(/<(img|source|video|audio)\b([^>]*)>/gi, (_m, tag: string, attrs: string) => {
+    let next = attrs.replace(/\s+crossorigin(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?/gi, '');
+    next = rewriteTagAttr(next, 'src', (val) => toProxiedResourceUrl(val, finalUrl, targetOrigin));
+    next = rewriteTagAttr(next, 'poster', (val) => toProxiedResourceUrl(val, finalUrl, targetOrigin));
+    next = rewriteTagAttr(next, 'srcset', (val) =>
+      val
+        .split(',')
+        .map((entry) => {
+          const parts = entry.trim().split(/\s+/);
+          if (!parts[0]) return entry;
+          parts[0] = toProxiedResourceUrl(parts[0], finalUrl, targetOrigin);
+          return parts.join(' ');
+        })
+        .join(', ')
+    );
+    return `<${tag}${next}>`;
+  });
+
+  // Rewrite <a href=...> and <form action=...>
+  html = html.replace(/<a\b([^>]*)>/gi, (_m, attrs: string) => {
+    let next = attrs.replace(/\btarget\s*=\s*(?:"_(?:top|parent)"|'_(?:top|parent)'|_(?:top|parent))/gi, 'target="_self"');
+    next = rewriteTagAttr(next, 'href', (val) => resolveAbsoluteNavUrl(val, finalUrl));
+    return `<a${next}>`;
+  });
+  html = html.replace(/<form\b([^>]*)>/gi, (_m, attrs: string) => {
+    const next = rewriteTagAttr(attrs, 'action', (val) => resolveAbsoluteNavUrl(val, finalUrl));
+    return `<form${next}>`;
+  });
+
+  return html;
+}
+
+app.all(/^\/api\/webview-res\/([^/]+)(\/.*)?$/, async (req: Request, res: Response) => {
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    return res.status(204).end();
+  }
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    return res.status(405).send('Method not allowed');
+  }
+
+  const b64Origin = String(req.params[0] || '');
+  const targetOrigin = decodeProxyOrigin(b64Origin);
+  if (!targetOrigin) {
+    return res.status(400).send('Invalid resource origin');
+  }
+
+  const qIdx = req.originalUrl.indexOf('?');
+  const searchStr = qIdx >= 0 ? req.originalUrl.slice(qIdx) : '';
+  const pathStr = req.params[1] || '/';
+  const targetUrl = `${targetOrigin}${pathStr}${searchStr}`;
+
+  if (!isSafeExternalUrl(targetUrl)) {
+    return res.status(400).send('Invalid or unsupported target URL');
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    const upstream = await fetch(targetUrl, {
+      method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+      redirect: 'follow',
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1 Web2App/2.0',
+        'Accept': req.headers.accept || '*/*',
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+
+    if (!isSafeExternalUrl(upstream.url || targetUrl)) {
+      return res.status(400).send('Blocked unsafe redirect');
+    }
+
+    const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+    res.removeHeader('X-Frame-Options');
+    res.removeHeader('Content-Security-Policy');
+    res.removeHeader('Content-Security-Policy-Report-Only');
+    res.removeHeader('Cross-Origin-Resource-Policy');
+    res.removeHeader('Cross-Origin-Embedder-Policy');
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+
+    if (req.method === 'HEAD') {
+      return res.status(upstream.status).end();
+    }
+
+    const buffer = await upstream.arrayBuffer();
+    if (contentType.toLowerCase().includes('text/css')) {
+      let cssText = Buffer.from(buffer).toString('utf8');
+      cssText = cssText.replace(
+        /url\(\s*(['"]?)\/(?!\/|api\/webview-res\/)([^)'"\s]+)\1\s*\)/gi,
+        (_m, q, p) => `url(${q}/api/webview-res/${b64Origin}/${p}${q})`
+      );
+      return res.status(upstream.status).send(cssText);
+    }
+
+    return res.status(upstream.status).send(Buffer.from(buffer));
+  } catch {
+    return res.status(502).send('Upstream asset unavailable');
+  }
+});
+
 app.get('/api/webview-proxy', async (req: Request, res: Response) => {
   const target = req.query.url;
   if (!target || typeof target !== 'string') {
@@ -1287,21 +1492,26 @@ app.get('/api/webview-proxy', async (req: Request, res: Response) => {
       );
     }
 
-    // Strip meta-level framing / CSP directives that prevent previewing inside the simulator
-    html = html.replace(
-      /<meta[^>]*http-equiv\s*=\s*["']?(?:Content-Security-Policy|Content-Security-Policy-Report-Only|X-Frame-Options)["']?[^>]*>/gi,
-      ''
-    );
+    const finalUrlObj = new URL(finalUrl);
+    const targetOrigin = finalUrlObj.origin;
+    const targetPath = `${finalUrlObj.pathname || '/'}${finalUrlObj.search || ''}${finalUrlObj.hash || ''}`;
+    const b64Origin = encodeProxyOrigin(targetOrigin);
+
+    html = rewriteHtmlForProxy(html, finalUrl, targetOrigin);
 
     res.removeHeader('X-Frame-Options');
     res.removeHeader('Content-Security-Policy');
     res.removeHeader('Content-Security-Policy-Report-Only');
     res.removeHeader('Cross-Origin-Opener-Policy');
+    res.removeHeader('Cross-Origin-Embedder-Policy');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
 
-    const safeHref = escapeHtml(finalUrl);
     const safeTargetJson = JSON.stringify(finalUrl).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+    const safeOriginJson = JSON.stringify(targetOrigin).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+    const safePathJson = JSON.stringify(targetPath).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+    const safeProxyBaseJson = JSON.stringify(`/api/webview-res/${b64Origin}`).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+
     const hasViewportMeta = /<meta[^>]+name=["']?viewport["']?[^>]*>/i.test(html);
     const viewportMetaTag = hasViewportMeta
       ? ''
@@ -1309,23 +1519,124 @@ app.get('/api/webview-proxy', async (req: Request, res: Response) => {
     const fitStyleTag =
       '<style id="web2app-fit-guard">html,body{max-width:100%!important;overflow-x:hidden!important;-webkit-text-size-adjust:100%;}</style>';
     const bridgeScript = `<script id="web2app-sim-bridge">(function(){
-  var TARGET_URL=${safeTargetJson};
+  var CURRENT_URL=${safeTargetJson};
+  var TARGET_ORIGIN=${safeOriginJson};
+  var PROXY_BASE=${safeProxyBaseJson};
+  var ORIG_PUSH=window.history.pushState;
+  var ORIG_REPLACE=window.history.replaceState;
+  try{ORIG_REPLACE.call(window.history,window.history.state,'',${safePathJson});}catch(e){}
   function notify(type,url){
     try{
       if(window.parent&&window.parent!==window){
-        window.parent.postMessage({type:type,url:url||TARGET_URL,title:document.title||''},'*');
+        window.parent.postMessage({type:type,url:url||CURRENT_URL,title:document.title||''},'*');
       }
     }catch(e){}
   }
-  function toProxy(absUrl){
+  function toProxyNav(absUrl){
     return '/api/webview-proxy?url='+encodeURIComponent(absUrl);
   }
-  if(document.readyState==='loading'){
-    document.addEventListener('DOMContentLoaded',function(){notify('web2app-sim-ready',TARGET_URL);});
-  }else{
-    notify('web2app-sim-ready',TARGET_URL);
+  function toProxyRes(rawUrl){
+    if(typeof rawUrl!=='string')return rawUrl;
+    var trimmed=rawUrl.trim();
+    if(!trimmed||trimmed.indexOf('/api/webview-res/')===0||trimmed.indexOf('/api/webview-proxy')===0)return rawUrl;
+    var low=trimmed.toLowerCase();
+    if(low.indexOf('data:')===0||low.indexOf('blob:')===0||low.indexOf('javascript:')===0||low.charAt(0)==='#')return rawUrl;
+    try{
+      var resolved=new URL(trimmed,CURRENT_URL);
+      if(resolved.origin===TARGET_ORIGIN){
+        return PROXY_BASE+resolved.pathname+resolved.search;
+      }
+    }catch(e){}
+    return rawUrl;
   }
-  window.addEventListener('load',function(){notify('web2app-sim-ready',TARGET_URL);});
+  function updateVirtualUrl(u){
+    if(typeof u==='string'&&u){
+      try{
+        var r=new URL(u,CURRENT_URL);
+        if(r.origin===window.location.origin){
+          CURRENT_URL=TARGET_ORIGIN+r.pathname+r.search+r.hash;
+        }else if(r.protocol==='http:'||r.protocol==='https:'){
+          CURRENT_URL=r.toString();
+        }
+        notify('web2app-sim-ready',CURRENT_URL);
+      }catch(e){}
+    }
+  }
+  try{
+    window.history.pushState=function(state,title,url){
+      var res=ORIG_PUSH.apply(window.history,arguments);
+      updateVirtualUrl(url);
+      return res;
+    };
+    window.history.replaceState=function(state,title,url){
+      var res=ORIG_REPLACE.apply(window.history,arguments);
+      updateVirtualUrl(url);
+      return res;
+    };
+  }catch(e){}
+  if(typeof window.fetch==='function'){
+    var origFetch=window.fetch.bind(window);
+    window.fetch=function(input,init){
+      try{
+        if(typeof input==='string'){
+          input=toProxyRes(input);
+        }else if(input&&typeof input.url==='string'){
+          var nextUrl=toProxyRes(input.url);
+          if(nextUrl!==input.url){
+            input=new Request(nextUrl,input);
+          }
+        }
+      }catch(e){}
+      return origFetch(input,init);
+    };
+  }
+  if(typeof XMLHttpRequest!=='undefined'&&XMLHttpRequest.prototype){
+    var origXhrOpen=XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open=function(method,url){
+      try{
+        if(typeof url==='string'){
+          var args=Array.prototype.slice.call(arguments);
+          args[1]=toProxyRes(url);
+          return origXhrOpen.apply(this,args);
+        }
+      }catch(e){}
+      return origXhrOpen.apply(this,arguments);
+    };
+  }
+  function rewriteDynamicNode(node){
+    if(!node||node.nodeType!==1)return;
+    var tag=node.tagName;
+    if(tag==='SCRIPT'&&node.getAttribute&&node.getAttribute('src')){
+      node.removeAttribute('crossorigin');
+      node.removeAttribute('integrity');
+      node.setAttribute('src',toProxyRes(node.getAttribute('src')));
+    }else if(tag==='LINK'&&node.getAttribute&&node.getAttribute('href')){
+      node.removeAttribute('crossorigin');
+      node.removeAttribute('integrity');
+      node.setAttribute('href',toProxyRes(node.getAttribute('href')));
+    }else if((tag==='IMG'||tag==='SOURCE')&&node.getAttribute&&node.getAttribute('src')){
+      node.setAttribute('src',toProxyRes(node.getAttribute('src')));
+    }
+  }
+  try{
+    var origAppend=Node.prototype.appendChild;
+    var origInsert=Node.prototype.insertBefore;
+    Node.prototype.appendChild=function(n){rewriteDynamicNode(n);return origAppend.call(this,n);};
+    Node.prototype.insertBefore=function(n,r){rewriteDynamicNode(n);return origInsert.call(this,n,r);};
+  }catch(e){}
+  try{
+    if(navigator.serviceWorker){
+      navigator.serviceWorker.register=function(){
+        return Promise.resolve({active:null,installing:null,waiting:null,update:function(){return Promise.resolve();},unregister:function(){return Promise.resolve(true);}});
+      };
+    }
+  }catch(e){}
+  if(document.readyState==='loading'){
+    document.addEventListener('DOMContentLoaded',function(){notify('web2app-sim-ready',CURRENT_URL);});
+  }else{
+    notify('web2app-sim-ready',CURRENT_URL);
+  }
+  window.addEventListener('load',function(){notify('web2app-sim-ready',CURRENT_URL);});
   document.addEventListener('click',function(e){
     if(e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
     var el=e.target;
@@ -1334,13 +1645,15 @@ app.get('/api/webview-proxy', async (req: Request, res: Response) => {
     var rawHref=(el.getAttribute('href')||'').trim();
     var lower=rawHref.toLowerCase();
     if(!lower||lower.charAt(0)==='#'||lower.indexOf('javascript:')===0||lower.indexOf('mailto:')===0||lower.indexOf('tel:')===0||lower.indexOf('sms:')===0||lower.indexOf('data:')===0||lower.indexOf('blob:')===0)return;
-    var absUrl=el.href||'';
-    var absLow=absUrl.toLowerCase();
-    if(absLow.indexOf('http://')!==0&&absLow.indexOf('https://')!==0)return;
-    e.preventDefault();
-    e.stopPropagation();
-    notify('web2app-sim-nav',absUrl);
-    window.location.href=toProxy(absUrl);
+    try{
+      var absUrl=new URL(rawHref,CURRENT_URL).toString();
+      var absLow=absUrl.toLowerCase();
+      if(absLow.indexOf('http://')!==0&&absLow.indexOf('https://')!==0)return;
+      e.preventDefault();
+      e.stopPropagation();
+      notify('web2app-sim-nav',absUrl);
+      window.location.href=toProxyNav(absUrl);
+    }catch(err){}
   },true);
   document.addEventListener('submit',function(e){
     if(e.defaultPrevented)return;
@@ -1349,15 +1662,15 @@ app.get('/api/webview-proxy', async (req: Request, res: Response) => {
     var method=(form.getAttribute('method')||'get').toLowerCase();
     if(method!=='get')return;
     try{
-      var rawAction=form.getAttribute('action')||TARGET_URL;
-      var resolved=new URL(rawAction,TARGET_URL);
+      var rawAction=form.getAttribute('action')||CURRENT_URL;
+      var resolved=new URL(rawAction,CURRENT_URL);
       if(resolved.protocol!=='http:'&&resolved.protocol!=='https:')return;
       var fd=new FormData(form);
       fd.forEach(function(v,k){if(typeof v==='string')resolved.searchParams.append(k,v);});
       e.preventDefault();
       var nextUrl=resolved.toString();
       notify('web2app-sim-nav',nextUrl);
-      window.location.href=toProxy(nextUrl);
+      window.location.href=toProxyNav(nextUrl);
     }catch(err){}
   },true);
   try{
@@ -1367,11 +1680,11 @@ app.get('/api/webview-proxy', async (req: Request, res: Response) => {
         var low=u.trim().toLowerCase();
         if(low&&low.indexOf('javascript:')!==0&&low.indexOf('mailto:')!==0&&low.indexOf('tel:')!==0&&low.indexOf('about:')!==0){
           try{
-            var resolved=new URL(u,TARGET_URL);
+            var resolved=new URL(u,CURRENT_URL);
             if(resolved.protocol==='http:'||resolved.protocol==='https:'){
               var nextUrl=resolved.toString();
               notify('web2app-sim-nav',nextUrl);
-              window.location.href=toProxy(nextUrl);
+              window.location.href=toProxyNav(nextUrl);
               return window;
             }
           }catch(err){}
@@ -1382,7 +1695,7 @@ app.get('/api/webview-proxy', async (req: Request, res: Response) => {
   }catch(e){}
 })();</script>`;
 
-    const baseTag = `<base href="${safeHref}">${viewportMetaTag}${fitStyleTag}${bridgeScript}`;
+    const baseTag = `${viewportMetaTag}${fitStyleTag}${bridgeScript}`;
     if (/<head[^>]*>/i.test(html)) {
       html = html.replace(/<head[^>]*>/i, (match) => `${match}\n${baseTag}`);
     } else {

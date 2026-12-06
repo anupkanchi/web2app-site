@@ -37,6 +37,7 @@ export default function App() {
   const [editingProject, setEditingProject] = useState<AppProject | null>(null);
   const [activeBuildId, setActiveBuildId] = useState<string | null>(null);
   const [previewingProject, setPreviewingProject] = useState<AppProject | null>(null);
+  const [previewSimulatorOnly, setPreviewSimulatorOnly] = useState<boolean>(false);
   const [pendingConvertUrl, setPendingConvertUrl] = useState<string | null>(null);
   const pendingConvertUrlRef = useRef<string | null>(null);
   const [announcements, setAnnouncements] = useState<{ id: string; title: string; message: string; type: string }[]>([]);
@@ -448,6 +449,7 @@ export default function App() {
     setPendingConvertUrl(null);
     setEditingProject(null);
     setPreviewingProject(null);
+    setPreviewSimulatorOnly(false);
     setActiveBuildId(null);
     setAppError(null);
     setAccountWarnings([]);
@@ -646,6 +648,7 @@ export default function App() {
               const draft = createPresetDraftProject(url);
               if (draft) {
                 draft.appName = appName || 'Web2App Preview';
+                setPreviewSimulatorOnly(true);
                 setPreviewingProject(draft);
               }
             }}
@@ -656,7 +659,10 @@ export default function App() {
         {activeTab === 'dashboard' && isStaffUser(currentUser) && currentUser && (
           <AdminOverviewDashboard
             currentUser={currentUser}
-            onPreviewApp={(proj) => setPreviewingProject(proj)}
+            onPreviewApp={(proj) => {
+              setPreviewSimulatorOnly(false);
+              setPreviewingProject(proj);
+            }}
             onRefreshUserProjects={() => refreshProjects()}
           />
         )}
@@ -668,7 +674,10 @@ export default function App() {
             currentUserEmail={currentUser?.email}
             onNewApp={() => handleStartNewApp()}
             onEditApp={handleEditApp}
-            onPreviewApp={(proj) => setPreviewingProject(proj)}
+            onPreviewApp={(proj) => {
+              setPreviewSimulatorOnly(false);
+              setPreviewingProject(proj);
+            }}
             onBuildApp={handleStartBuild}
             onDeleteApp={handleDeleteApp}
             onProjectUpdated={(updated) => {
@@ -695,7 +704,10 @@ export default function App() {
             }}
             onStartBuild={handleStartBuild}
             onCancel={() => setActiveTab(defaultHomeForUser(currentUser))}
-            onPreviewApp={(proj) => setPreviewingProject(proj)}
+            onPreviewApp={(proj, options) => {
+              setPreviewSimulatorOnly(Boolean(options?.simulatorOnly));
+              setPreviewingProject(proj);
+            }}
           />
         )}
 
@@ -730,7 +742,10 @@ export default function App() {
             <AdminPanelView
               currentUser={currentUser}
               onBackToDashboard={() => setActiveTab('dashboard')}
-              onPreviewApp={(proj) => setPreviewingProject(proj)}
+              onPreviewApp={(proj) => {
+                setPreviewSimulatorOnly(false);
+                setPreviewingProject(proj);
+              }}
             />
           )}
 
@@ -752,12 +767,26 @@ export default function App() {
       </main>
 
       {/* Standalone Interactive Device Preview Modal */}
-      {previewingProject && (
+      {previewingProject && (() => {
+        const isBuiltProject = Boolean(
+          previewingProject.id &&
+            previewingProject.id !== 'draft' &&
+            (previewingProject.status === 'build_successful' ||
+              previewingProject.status === 'ready' ||
+              builds.some((b) => b.projectId === previewingProject.id && b.status === 'completed'))
+        );
+        const canAllowQr = !previewSimulatorOnly && isBuiltProject;
+        const closePreviewModal = () => {
+          setPreviewingProject(null);
+          setPreviewSimulatorOnly(false);
+        };
+
+        return (
         <div
           id="mobile-preview-backdrop-overlay"
           className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/85 backdrop-blur-md overflow-y-auto"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setPreviewingProject(null);
+            if (e.target === e.currentTarget) closePreviewModal();
           }}
         >
           <div className="relative max-w-4xl w-full flex flex-col items-center my-auto">
@@ -769,13 +798,13 @@ export default function App() {
                   {previewingProject.appName}
                 </span>
                 <span className="hidden sm:inline text-[10px] px-2 py-0.5 rounded-full bg-indigo-950/80 text-indigo-300 font-medium border border-indigo-800/60">
-                  Interactive Simulator
+                  {previewSimulatorOnly ? 'Test Simulator' : 'Interactive Simulator'}
                 </span>
               </div>
               <button
                 type="button"
                 id="preview-header-exit-btn"
-                onClick={() => setPreviewingProject(null)}
+                onClick={closePreviewModal}
                 className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-95 text-white text-xs font-bold transition-all flex items-center gap-1.5 shadow-md shadow-rose-600/30 cursor-pointer shrink-0"
                 title="Exit Preview (Esc)"
               >
@@ -797,14 +826,17 @@ export default function App() {
                 version={previewingProject.androidConfig?.versionName}
                 versionCode={previewingProject.androidConfig?.versionCode}
                 projectId={previewingProject.id}
-                defaultShowQr={true}
-                allowAppDownloadQr={Boolean(currentUser)}
-                onClose={() => setPreviewingProject(null)}
+                simulatorOnly={previewSimulatorOnly}
+                allowQr={canAllowQr}
+                defaultShowQr={false}
+                allowAppDownloadQr={canAllowQr && Boolean(currentUser)}
+                onClose={closePreviewModal}
               />
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Admin Warning Popup Modal for User Account */}
       {currentUser && accountWarnings.length > 0 && (() => {
