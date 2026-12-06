@@ -269,18 +269,7 @@ export default function App() {
         const user = await api.getCurrentUser();
         if (!cancelled && user) {
           setCurrentUser(user);
-          setActiveTab('dashboard');
-          return;
-        }
-
-        // Check for existing Supabase session (e.g., top-level redirect completion)
-        const { data: { session } } = await supabase.auth.getSession();
-        if (!cancelled && session?.user && session?.access_token) {
-          const synced = await api.syncSupabaseUser(session.user, session.access_token);
-          if (!cancelled && synced?.user) {
-            setCurrentUser(synced.user);
-            setActiveTab('dashboard');
-          }
+          setActiveTab((prev) => (prev === 'landing' ? 'dashboard' : prev));
         }
       } catch (err) {
         console.warn('Auth initialization note:', err);
@@ -290,6 +279,19 @@ export default function App() {
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
       if ((event === 'SIGNED_IN' || event === 'USER_UPDATED') && session?.user && session?.access_token) {
+        const existingCached = api.getCachedUser();
+        const sbEmail = String(session.user.email || '').trim().toLowerCase();
+        const cachedEmail = String(existingCached?.email || '').trim().toLowerCase();
+
+        // Never allow a background Supabase event to overwrite an already-signed-in account
+        if (existingCached && cachedEmail && sbEmail && cachedEmail !== sbEmail) {
+          return;
+        }
+        // Skip redundant sync if AuthModal/login flow already authenticated this exact user
+        if (event === 'SIGNED_IN' && existingCached && cachedEmail === sbEmail) {
+          return;
+        }
+
         try {
           const synced = await api.syncSupabaseUser(session.user, session.access_token);
           if (!cancelled && synced?.user) {
@@ -301,7 +303,7 @@ export default function App() {
               setEditingProject(createPresetDraftProject(target));
               setActiveTab('wizard');
             } else {
-              setActiveTab((prev) => (prev === 'wizard' ? prev : 'dashboard'));
+              setActiveTab((prev) => (prev === 'wizard' || prev === 'admin' ? prev : 'dashboard'));
             }
             setIsAuthModalOpen(false);
           }
@@ -318,8 +320,8 @@ export default function App() {
   }, []);
 
   // Fetch Projects and Builds when user is logged in
-  const refreshProjects = async () => {
-    if (!currentUser) return;
+  const refreshProjects = async (targetUser: UserProfile | null = currentUser) => {
+    if (!targetUser) return;
     try {
       const data = await api.getProjects();
       setProjects(data);
@@ -328,8 +330,8 @@ export default function App() {
     }
   };
 
-  const refreshBuilds = async () => {
-    if (!currentUser) return;
+  const refreshBuilds = async (targetUser: UserProfile | null = currentUser) => {
+    if (!targetUser) return;
     try {
       const data = await api.getBuilds();
       setBuilds(data);
@@ -340,10 +342,10 @@ export default function App() {
 
   useEffect(() => {
     if (currentUser) {
-      refreshProjects();
-      refreshBuilds();
+      refreshProjects(currentUser);
+      refreshBuilds(currentUser);
     }
-  }, [currentUser]);
+  }, [currentUser?.id, currentUser?.email]);
 
   const createPresetDraftProject = (presetUrl?: string): AppProject | null => {
     if (!presetUrl) return null;
@@ -414,6 +416,10 @@ export default function App() {
 
   // Auth Actions
   const handleAuthSuccess = (user: UserProfile) => {
+    if (currentUser?.id !== user.id || currentUser?.email !== user.email) {
+      setProjects([]);
+      setBuilds([]);
+    }
     setCurrentUser(user);
     setAppError(null);
     if (pendingConvertUrl) {
@@ -425,20 +431,18 @@ export default function App() {
     } else {
       setActiveTab('dashboard');
     }
-    refreshProjects();
-    refreshBuilds();
+    refreshProjects(user);
+    refreshBuilds(user);
   };
 
   const handleLogout = async () => {
-    try {
-      await supabase.auth.signOut();
-    } catch {
-      // ignore
-    }
     await api.logout();
     setCurrentUser(null);
     pendingConvertUrlRef.current = null;
     setPendingConvertUrl(null);
+    setEditingProject(null);
+    setPreviewingProject(null);
+    setActiveBuildId(null);
     setAppError(null);
     setActiveTab('landing');
     setProjects([]);

@@ -487,6 +487,7 @@ const activeSessions: Map<string, string> = new Map([
   ['token_admin_user', 'usr_admin'],
   ['token_mod_user', 'usr_mod'],
 ]);
+const revokedSessions: Set<string> = new Set();
 
 // Single-use, time-limited security codes & QR package share snapshots
 const emailVerificationCodes: Map<string, { code: string; expiresAt: number }> = new Map();
@@ -499,11 +500,12 @@ export function saveDb() {
     if (!fs.existsSync(dataDir)) {
       fs.mkdirSync(dataDir, { recursive: true });
     }
-    const sessionEntries = Array.from(activeSessions.entries());
+    const sessionEntries = Array.from(activeSessions.entries()).slice(-1000);
+    const revokedEntries = Array.from(revokedSessions).slice(-1000);
     const snapshotEntries = Array.from(shareSnapshots.entries()).slice(-200);
     fs.writeFileSync(
       DB_FILE,
-      JSON.stringify({ db, sessions: sessionEntries, shareSnapshots: snapshotEntries }, null, 2),
+      JSON.stringify({ db, sessions: sessionEntries, revokedSessions: revokedEntries, shareSnapshots: snapshotEntries }, null, 2),
       'utf-8'
     );
 
@@ -563,6 +565,11 @@ export function loadDb() {
       if (Array.isArray(parsed?.sessions)) {
         parsed.sessions.forEach(([token, userId]: [string, string]) => {
           activeSessions.set(token, userId);
+        });
+      }
+      if (Array.isArray(parsed?.revokedSessions)) {
+        parsed.revokedSessions.slice(-1000).forEach((token: string) => {
+          if (token) revokedSessions.add(String(token));
         });
       }
       if (Array.isArray(parsed?.shareSnapshots)) {
@@ -634,7 +641,8 @@ function issueSession(res: Response, userId: string, req?: Request): string {
   const token = signSessionToken(userId);
   activeSessions.set(token, userId);
 
-  const isHttps = req?.secure || req?.headers['x-forwarded-proto'] === 'https';
+  const forwardedProto = String(req?.headers['x-forwarded-proto'] || '').toLowerCase();
+  const isHttps = Boolean(req?.secure || forwardedProto.includes('https'));
   const cookieAttrs = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
@@ -648,7 +656,8 @@ function issueSession(res: Response, userId: string, req?: Request): string {
 }
 
 function clearSessionCookie(res: Response, req?: Request) {
-  const isHttps = req?.secure || req?.headers['x-forwarded-proto'] === 'https';
+  const forwardedProto = String(req?.headers['x-forwarded-proto'] || '').toLowerCase();
+  const isHttps = Boolean(req?.secure || forwardedProto.includes('https'));
   const cookieAttrs = [
     `${SESSION_COOKIE_NAME}=`,
     'Path=/',
@@ -687,7 +696,7 @@ function getAuthenticatedUser(req: Request): UserProfile | null {
     token = cookies[SESSION_COOKIE_NAME] || '';
   }
 
-  if (!token) return null;
+  if (!token || revokedSessions.has(token)) return null;
 
   let userId = activeSessions.get(token) || verifySignedSessionToken(token) || undefined;
   if (!userId) return null;
@@ -760,8 +769,12 @@ function userOwnsRecord(
   return Boolean(uEmail && rEmail && uEmail === rEmail);
 }
 
-function requireAdmin(req: Request, res: Response, allowedRoles: UserRole[] = ['super_admin', 'admin', 'moderator']): UserProfile | null {
-  const user = getAuthenticatedUser(req);
+async function requireAdmin(
+  req: Request,
+  res: Response,
+  allowedRoles: UserRole[] = ['super_admin', 'admin', 'moderator']
+): Promise<UserProfile | null> {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) {
     res.status(401).json({ error: 'Unauthorized: Admin authentication required.' });
     return null;
@@ -1074,36 +1087,65 @@ app.post(['/api/auth/login', '/api/auth/login/'], async (req: Request, res: Resp
 
   const identifier = String(email).trim().toLowerCase();
   let verifiedSupabaseEmail: string | null = null;
+  let verifiedSupabaseMeta: any = null;
   if (supabaseToken && typeof supabaseToken === 'string') {
     try {
       const { data: sbData, error: sbErr } = await supabaseServer.auth.getUser(supabaseToken);
       if (!sbErr && sbData?.user?.email) {
         verifiedSupabaseEmail = sbData.user.email.toLowerCase();
+        verifiedSupabaseMeta = sbData.user.user_metadata || {};
       }
     } catch {
       // ignore invalid supabaseToken
     }
   }
 
-  let user = db.users.find(
-    (u) => u.email.toLowerCase() === identifier || u.name.toLowerCase() === identifier || u.name.toLowerCase().replace(/\s+/g, '') === identifier
-  );
-  const cleanEmail = user ? user.email.toLowerCase() : identifier;
+  // Always prioritize exact email match first so display-name collisions never pick the wrong account
+  let user = db.users.find((u) => u.email.toLowerCase() === identifier);
+  if (!user && verifiedSupabaseEmail) {
+    user = db.users.find((u) => u.email.toLowerCase() === verifiedSupabaseEmail);
+  }
+  if (!user) {
+    const nameMatches = db.users.filter(
+      (u) =>
+        u.name.toLowerCase() === identifier ||
+        u.name.toLowerCase().replace(/\s+/g, '') === identifier
+    );
+    if (nameMatches.length === 1) {
+      user = nameMatches[0];
+    } else if (nameMatches.length > 1) {
+      user =
+        nameMatches.find(
+          (u) =>
+            (verifiedSupabaseEmail && u.email.toLowerCase() === verifiedSupabaseEmail) ||
+            verifyPassword(password, db.passwords[u.id])
+        ) || nameMatches[0];
+    }
+  }
+
+  const cleanEmail = user ? user.email.toLowerCase() : (verifiedSupabaseEmail || identifier);
   const isOwnerEmail = cleanEmail === 'anupkanchi@gmail.com' || cleanEmail === 'ghimiremarshal@gmail.com';
   const hasVerifiedSupabaseToken = !!verifiedSupabaseEmail && verifiedSupabaseEmail === cleanEmail;
 
   // Account auto-bootstrap if authenticated via verified Supabase token
   if (!user && hasVerifiedSupabaseToken) {
+    const sbName =
+      verifiedSupabaseMeta?.full_name ||
+      verifiedSupabaseMeta?.name ||
+      cleanEmail.split('@')[0];
     user = {
       id: cleanEmail === 'anupkanchi@gmail.com' ? 'usr_superadmin' : `usr_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
-      name: cleanEmail.split('@')[0],
+      name: String(sbName),
       email: cleanEmail,
       role: cleanEmail === 'anupkanchi@gmail.com' ? 'super_admin' : 'user',
       plan: cleanEmail === 'anupkanchi@gmail.com' ? 'business' : 'free',
       status: 'active',
       twoFactorEnabled: false,
       emailVerified: true,
-      avatarUrl: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(cleanEmail)}`,
+      avatarUrl:
+        verifiedSupabaseMeta?.avatar_url ||
+        verifiedSupabaseMeta?.picture ||
+        `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(String(sbName))}`,
       createdAt: new Date().toISOString(),
       lastLogin: new Date().toISOString(),
     };
@@ -1137,6 +1179,9 @@ app.post(['/api/auth/login', '/api/auth/login/'], async (req: Request, res: Resp
     if (!storedPassword.startsWith('scrypt:')) {
       db.passwords[user.id] = hashPassword(password);
     }
+  } else {
+    // Keep backend password hash synchronized with verified Supabase password login
+    db.passwords[user.id] = hashPassword(password);
   }
 
   if (user.status === 'suspended' || user.status === 'banned') {
@@ -1145,6 +1190,9 @@ app.post(['/api/auth/login', '/api/auth/login/'], async (req: Request, res: Resp
 
   if (isOwnerEmail || hasVerifiedSupabaseToken) {
     user.emailVerified = true;
+    if (user.status === 'pending') {
+      user.status = 'active';
+    }
   }
 
   if (user.emailVerified === false) {
@@ -1355,13 +1403,18 @@ app.post('/api/auth/logout', (req: Request, res: Response) => {
   const authHeader = req.headers.authorization;
   if (authHeader) {
     const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-    activeSessions.delete(token);
+    if (token) {
+      activeSessions.delete(token);
+      revokedSessions.add(token);
+    }
   }
   const cookies = parseCookies(req);
   if (cookies[SESSION_COOKIE_NAME]) {
     activeSessions.delete(cookies[SESSION_COOKIE_NAME]);
+    revokedSessions.add(cookies[SESSION_COOKIE_NAME]);
   }
   clearSessionCookie(res, req);
+  saveDb();
   return res.json({ ok: true });
 });
 
@@ -1744,6 +1797,7 @@ app.get('/api/projects', async (req: Request, res: Response) => {
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   // Auto-approval: ensure user projects are approved without admin gating
+  let dirty = false;
   const userProjects = db.projects
     .filter((p) => userOwnsRecord(user, p))
     .map((p) => {
@@ -1751,9 +1805,15 @@ app.get('/api/projects', async (req: Request, res: Response) => {
         p.reviewStatus = 'approved';
         delete (p as any).rejectionReason;
         delete (p as any).rejectionCategory;
+        dirty = true;
+      }
+      if (!p.userEmail && user.email) {
+        p.userEmail = user.email.trim().toLowerCase();
+        dirty = true;
       }
       return p;
     });
+  if (dirty) saveDb();
   return res.json({ projects: userProjects });
 });
 
@@ -1793,6 +1853,37 @@ app.post('/api/projects', async (req: Request, res: Response) => {
     return res.status(400).json({ error: 'App name and website URL are required' });
   }
 
+  // Idempotent sync support: if client passes an existing project ID it owns, return/update cleanly
+  const requestedId = typeof data.id === 'string' ? data.id.trim() : '';
+  const isSafeRequestedId = /^proj_[a-zA-Z0-9_-]{4,64}$/.test(requestedId);
+  if (isSafeRequestedId) {
+    const existingIdx = db.projects.findIndex((p) => p.id === requestedId);
+    if (existingIdx >= 0) {
+      const existing = db.projects[existingIdx];
+      if (userOwnsRecord(user, existing)) {
+        const merged: AppProject = {
+          ...existing,
+          appName: cleanAppName,
+          websiteUrl: rawUrl,
+          shortDescription: data.shortDescription ?? existing.shortDescription,
+          developerName: data.developerName ?? existing.developerName,
+          targetPlatform: data.targetPlatform ?? existing.targetPlatform,
+          iconUrl: data.iconUrl ?? existing.iconUrl,
+          splashScreen: data.splashScreen ?? existing.splashScreen,
+          androidConfig: data.androidConfig ?? existing.androidConfig,
+          iosConfig: data.iosConfig ?? existing.iosConfig,
+          permissions: data.permissions ?? existing.permissions,
+          webViewEngine: data.webViewEngine ?? existing.webViewEngine,
+          userEmail: (user.email || existing.userEmail || '').trim().toLowerCase(),
+          lastModified: new Date().toISOString(),
+        };
+        db.projects[existingIdx] = merged;
+        saveDb();
+        return res.status(200).json({ project: merged });
+      }
+    }
+  }
+
   // Automatic security assessment
   const isHttps = rawUrl.toLowerCase().startsWith('https://');
   const suspiciousKeywords = ['phish', 'crypto-bonus', 'free-btc', 'hack', 'crack', 'giveaway'];
@@ -1817,8 +1908,13 @@ app.post('/api/projects', async (req: Request, res: Response) => {
   // Auto-approval enabled: "make sure that when user make app no need to verify or approval needed from admin just auto approval."
   const initialReviewStatus = 'approved';
 
+  const newProjectId =
+    isSafeRequestedId && !db.projects.some((p) => p.id === requestedId)
+      ? requestedId
+      : `proj_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`;
+
   const newProject: AppProject = {
-    id: `proj_${Date.now()}_${Math.random().toString(36).substr(2, 6)}`,
+    id: newProjectId,
     userId: user.id,
     userEmail: (user.email || '').trim().toLowerCase(),
     appName: cleanAppName,
@@ -1880,7 +1976,7 @@ app.post('/api/projects', async (req: Request, res: Response) => {
     reviewStatus: initialReviewStatus,
     automatedCheck,
     internalNotes: [],
-    createdAt: new Date().toISOString(),
+    createdAt: data.createdAt || new Date().toISOString(),
     lastModified: new Date().toISOString(),
   };
 
@@ -1914,7 +2010,8 @@ app.put('/api/projects/:id', async (req: Request, res: Response) => {
 
   // User requirement: auto-approval enabled, no admin verification needed
   const nextReviewStatus = 'approved';
-  const body = req.body || {};
+  const body = { ...(req.body || {}) };
+  delete body._pendingBackendSync;
   let normalizedWebsiteUrl = typeof body.websiteUrl === 'string' ? body.websiteUrl.trim() : existing.websiteUrl;
   if (normalizedWebsiteUrl && !/^https?:\/\//i.test(normalizedWebsiteUrl)) {
     normalizedWebsiteUrl = `https://${normalizedWebsiteUrl}`;
@@ -2197,8 +2294,8 @@ app.post('/api/projects/:id/transfer', async (req: Request, res: Response) => {
 });
 
 // User Appeals
-app.post('/api/appeals', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.post('/api/appeals', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   const { appId, reason, additionalInfo } = req.body;
@@ -2228,13 +2325,14 @@ app.post('/api/appeals', (req: Request, res: Response) => {
     read: false,
     createdAt: new Date().toISOString(),
   });
+  saveDb();
 
   return res.status(201).json({ appeal });
 });
 
 // User Reports
-app.post('/api/reports', (req: Request, res: Response) => {
-  const user = getAuthenticatedUser(req);
+app.post('/api/reports', async (req: Request, res: Response) => {
+  const user = await resolveAuthenticatedUser(req);
   const { appId, reason, description } = req.body;
 
   const project = db.projects.find((p) => p.id === appId);
@@ -2254,6 +2352,7 @@ app.post('/api/reports', (req: Request, res: Response) => {
   };
 
   db.reports.unshift(report);
+  saveDb();
   return res.status(201).json({ report });
 });
 
@@ -2444,7 +2543,7 @@ app.post('/api/builds', async (req: Request, res: Response) => {
     projectId: project.id,
     appName: project.appName,
     userId: user.id,
-    userEmail: user.email,
+    userEmail: (user.email || '').trim().toLowerCase(),
     platform: targetPlatform,
     format: targetFormat,
     version: targetPlatform === 'android' ? project.androidConfig.versionName : project.iosConfig.version,
@@ -3116,6 +3215,7 @@ app.post('/api/notifications/mark-read', async (req: Request, res: Response) => 
   db.notifications.forEach((n) => {
     if (n.userId === user.id) n.read = true;
   });
+  saveDb();
   return res.json({ ok: true });
 });
 
@@ -3124,6 +3224,7 @@ app.post('/api/notifications/clear', async (req: Request, res: Response) => {
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
 
   db.notifications = db.notifications.filter((n) => n.userId !== user.id);
+  saveDb();
   return res.json({ ok: true });
 });
 
@@ -3182,8 +3283,8 @@ app.get('/api/content', (req: Request, res: Response) => {
 // =============================================================
 
 // 1. Dashboard Aggregates
-app.get('/api/admin/dashboard', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.get('/api/admin/dashboard', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   const totalUsers = db.users.length;
@@ -3235,14 +3336,14 @@ app.get('/api/admin/dashboard', (req: Request, res: Response) => {
 });
 
 // 2. User Management
-app.get('/api/admin/users', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.get('/api/admin/users', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   // Enhance users with app counts and build counts
   const enhanced = db.users.map((u) => {
-    const userApps = db.projects.filter((p) => p.userId === u.id);
-    const userBuilds = db.builds.filter((b) => b.userId === u.id);
+    const userApps = db.projects.filter((p) => userOwnsRecord(u, p));
+    const userBuilds = db.builds.filter((b) => userOwnsRecord(u, b));
     return {
       ...u,
       appCount: userApps.length,
@@ -3253,8 +3354,8 @@ app.get('/api/admin/users', (req: Request, res: Response) => {
   return res.json({ users: enhanced });
 });
 
-app.post('/api/admin/users', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res, ['super_admin', 'admin']);
+app.post('/api/admin/users', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
   if (!admin) return;
 
   const { name, email, role, plan } = req.body;
@@ -3267,18 +3368,20 @@ app.post('/api/admin/users', (req: Request, res: Response) => {
     role: role || 'user',
     plan: plan || 'free',
     status: 'active',
+    emailVerified: true,
     createdAt: new Date().toISOString(),
   };
 
   db.users.push(newUser);
-  db.passwords[newUser.id] = 'tempPassword123!';
+  db.passwords[newUser.id] = hashPassword('tempPassword123!');
 
   logAudit(admin, 'CREATE_USER', 'user', newUser.id, newUser.email, `Created user with role ${newUser.role}`, undefined, 'active', req);
+  saveDb();
   return res.status(201).json({ user: newUser });
 });
 
-app.put('/api/admin/users/:id/status', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res, ['super_admin', 'admin']);
+app.put('/api/admin/users/:id/status', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
   if (!admin) return;
 
   const { status, reason } = req.body;
@@ -3304,12 +3407,13 @@ app.put('/api/admin/users/:id/status', (req: Request, res: Response) => {
     read: false,
     createdAt: new Date().toISOString(),
   });
+  saveDb();
 
   return res.json({ ok: true, user: targetUser });
 });
 
-app.delete('/api/admin/users/:id', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res, ['super_admin']);
+app.delete('/api/admin/users/:id', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const index = db.users.findIndex((u) => u.id === req.params.id);
@@ -3322,12 +3426,13 @@ app.delete('/api/admin/users/:id', (req: Request, res: Response) => {
 
   db.users.splice(index, 1);
   logAudit(admin, 'DELETE_USER', 'user', target.id, target.email, req.body.reason || 'User deleted permanently', target.status, 'deleted', req);
+  saveDb();
 
   return res.json({ ok: true });
 });
 
-app.post('/api/admin/users/:id/notes', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.post('/api/admin/users/:id/notes', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   const { note } = req.body;
@@ -3337,19 +3442,20 @@ app.post('/api/admin/users/:id/notes', (req: Request, res: Response) => {
   if (!targetUser) return res.status(404).json({ error: 'User not found' });
 
   logAudit(admin, 'ADD_USER_INTERNAL_NOTE', 'user', targetUser.id, targetUser.email, note, undefined, undefined, req);
+  saveDb();
   return res.json({ ok: true });
 });
 
 // 3. App Management & Review System
-app.get('/api/admin/apps', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.get('/api/admin/apps', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   return res.json({ apps: db.projects });
 });
 
-app.post('/api/admin/apps/:id/review', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res, ['super_admin', 'admin', 'moderator']);
+app.post('/api/admin/apps/:id/review', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res, ['super_admin', 'admin', 'moderator']);
   if (!admin) return;
 
   const { action, category, reason, note } = req.body;
@@ -3451,8 +3557,8 @@ app.post('/api/admin/apps/:id/review', (req: Request, res: Response) => {
   return res.json({ ok: true, project });
 });
 
-app.delete('/api/admin/apps/:id', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res, ['super_admin', 'admin']);
+app.delete('/api/admin/apps/:id', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
   if (!admin) return;
 
   const index = db.projects.findIndex((p) => p.id === req.params.id);
@@ -3466,8 +3572,8 @@ app.delete('/api/admin/apps/:id', (req: Request, res: Response) => {
   return res.json({ ok: true, deletedId: deleted.id });
 });
 
-app.post('/api/admin/apps/:id/notes', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.post('/api/admin/apps/:id/notes', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   const { note } = req.body;
@@ -3491,15 +3597,15 @@ app.post('/api/admin/apps/:id/notes', (req: Request, res: Response) => {
 });
 
 // 4. Reports Management
-app.get('/api/admin/reports', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.get('/api/admin/reports', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   return res.json({ reports: db.reports });
 });
 
-app.put('/api/admin/reports/:id/status', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.put('/api/admin/reports/:id/status', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   const { status, resolutionNote } = req.body;
@@ -3511,19 +3617,20 @@ app.put('/api/admin/reports/:id/status', (req: Request, res: Response) => {
   if (resolutionNote) report.resolutionNote = resolutionNote;
 
   logAudit(admin, 'UPDATE_REPORT_STATUS', 'report', report.id, report.appName, resolutionNote || `Status changed to ${status}`, prev, status, req);
+  saveDb();
   return res.json({ ok: true, report });
 });
 
 // 5. Appeals Management
-app.get('/api/admin/appeals', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.get('/api/admin/appeals', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   return res.json({ appeals: db.appeals });
 });
 
-app.post('/api/admin/appeals/:id/resolve', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res, ['super_admin', 'admin']);
+app.post('/api/admin/appeals/:id/resolve', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
   if (!admin) return;
 
   const { status, adminResponse } = req.body; // 'approved' or 'rejected'
@@ -3553,19 +3660,20 @@ app.post('/api/admin/appeals/:id/resolve', (req: Request, res: Response) => {
   });
 
   logAudit(admin, `RESOLVE_APPEAL_${status.toUpperCase()}`, 'appeal', appeal.id, appeal.appName, adminResponse, 'pending', status, req);
+  saveDb();
   return res.json({ ok: true, appeal });
 });
 
 // 6. Builds Management
-app.get('/api/admin/builds', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.get('/api/admin/builds', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   return res.json({ builds: db.builds });
 });
 
-app.post('/api/admin/builds/:id/cancel', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.post('/api/admin/builds/:id/cancel', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   const build = db.builds.find((b) => b.id === req.params.id);
@@ -3585,11 +3693,12 @@ app.post('/api/admin/builds/:id/cancel', (req: Request, res: Response) => {
   }
 
   logAudit(admin, 'CANCEL_BUILD', 'build', build.id, build.appName, req.body.reason || 'Manual cancellation', 'active', 'failed', req);
+  saveDb();
   return res.json({ ok: true, build });
 });
 
-app.post('/api/admin/builds/:id/retry', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.post('/api/admin/builds/:id/retry', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   const build = db.builds.find((b) => b.id === req.params.id);
@@ -3612,19 +3721,20 @@ app.post('/api/admin/builds/:id/retry', (req: Request, res: Response) => {
 
   startBuildWorker(build, project);
   logAudit(admin, 'RETRY_BUILD', 'build', build.id, build.appName, 'Manual retry initiated', 'failed', 'queued', req);
+  saveDb();
   return res.json({ ok: true, build });
 });
 
 // 7. Website Content Management
-app.get('/api/admin/content', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.get('/api/admin/content', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   return res.json({ content: db.websiteContent });
 });
 
-app.put('/api/admin/content', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res, ['super_admin', 'admin']);
+app.put('/api/admin/content', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
   if (!admin) return;
 
   db.websiteContent = {
@@ -3633,19 +3743,20 @@ app.put('/api/admin/content', (req: Request, res: Response) => {
   };
 
   logAudit(admin, 'UPDATE_WEBSITE_CONTENT', 'content', 'global_content', 'Website Content', 'Updated public content and text', undefined, undefined, req);
+  saveDb();
   return res.json({ ok: true, content: db.websiteContent });
 });
 
 // 8. Platform Settings Management
-app.get('/api/admin/settings', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.get('/api/admin/settings', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   return res.json({ settings: db.platformSettings });
 });
 
-app.put('/api/admin/settings', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res, ['super_admin']);
+app.put('/api/admin/settings', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   db.platformSettings = {
@@ -3654,19 +3765,20 @@ app.put('/api/admin/settings', (req: Request, res: Response) => {
   };
 
   logAudit(admin, 'UPDATE_PLATFORM_SETTINGS', 'settings', 'global_settings', 'Platform Settings', 'Modified platform configuration and policies', undefined, undefined, req);
+  saveDb();
   return res.json({ ok: true, settings: db.platformSettings });
 });
 
 // 9. Platform Announcements
-app.get('/api/admin/announcements', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.get('/api/admin/announcements', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   return res.json({ announcements: db.announcements });
 });
 
-app.post('/api/admin/announcements', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res, ['super_admin', 'admin']);
+app.post('/api/admin/announcements', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
   if (!admin) return;
 
   const { title, message, type, startDate, endDate, isActive } = req.body;
@@ -3685,28 +3797,30 @@ app.post('/api/admin/announcements', (req: Request, res: Response) => {
 
   db.announcements.unshift(announcement);
   logAudit(admin, 'CREATE_ANNOUNCEMENT', 'settings', announcement.id, announcement.title, 'Created public platform announcement', undefined, undefined, req);
+  saveDb();
   return res.status(201).json({ announcement });
 });
 
-app.delete('/api/admin/announcements/:id', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res, ['super_admin', 'admin']);
+app.delete('/api/admin/announcements/:id', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res, ['super_admin', 'admin']);
   if (!admin) return;
 
   db.announcements = db.announcements.filter((a) => a.id !== req.params.id);
   logAudit(admin, 'DELETE_ANNOUNCEMENT', 'settings', req.params.id, 'Announcement', 'Deleted platform announcement', undefined, undefined, req);
+  saveDb();
   return res.json({ ok: true });
 });
 
 // 10. Security Dashboard
-app.get('/api/admin/security', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.get('/api/admin/security', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   return res.json({ events: db.securityEvents });
 });
 
-app.post('/api/admin/security/:id/resolve', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.post('/api/admin/security/:id/resolve', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   const event = db.securityEvents.find((e) => e.id === req.params.id);
@@ -3714,28 +3828,29 @@ app.post('/api/admin/security/:id/resolve', (req: Request, res: Response) => {
 
   event.resolved = true;
   logAudit(admin, 'RESOLVE_SECURITY_EVENT', 'settings', event.id, event.type, 'Marked security event as resolved', undefined, 'resolved', req);
+  saveDb();
   return res.json({ ok: true, event });
 });
 
 // 11. Audit Logs (Append-only)
-app.get('/api/admin/audit-logs', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.get('/api/admin/audit-logs', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   return res.json({ auditLogs: db.auditLogs });
 });
 
 // 12. Admin Users Management (SUPER_ADMIN only)
-app.get('/api/admin/admin-users', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res, ['super_admin']);
+app.get('/api/admin/admin-users', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const admins = db.users.filter((u) => u.role === 'super_admin' || u.role === 'admin' || u.role === 'moderator');
   return res.json({ admins });
 });
 
-app.post('/api/admin/admin-users', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res, ['super_admin']);
+app.post('/api/admin/admin-users', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const { name, email, role, password } = req.body;
@@ -3747,6 +3862,7 @@ app.post('/api/admin/admin-users', (req: Request, res: Response) => {
   if (existing) {
     existing.role = role;
     logAudit(admin, 'PROMOTE_USER_TO_ADMIN', 'admin', existing.id, existing.email, `Promoted user to role: ${role}`, undefined, role, req);
+    saveDb();
     return res.json({ admin: existing });
   }
 
@@ -3757,6 +3873,7 @@ app.post('/api/admin/admin-users', (req: Request, res: Response) => {
     role,
     plan: 'business',
     status: 'active',
+    emailVerified: true,
     createdAt: new Date().toISOString(),
   };
 
@@ -3764,11 +3881,12 @@ app.post('/api/admin/admin-users', (req: Request, res: Response) => {
   db.passwords[newAdmin.id] = hashPassword(password || 'AdminSecurity123!');
 
   logAudit(admin, 'CREATE_ADMIN_USER', 'admin', newAdmin.id, newAdmin.email, `Provisioned new admin with role ${role}`, undefined, role, req);
+  saveDb();
   return res.status(201).json({ admin: newAdmin });
 });
 
-app.put('/api/admin/admin-users/:id', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res, ['super_admin']);
+app.put('/api/admin/admin-users/:id', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res, ['super_admin']);
   if (!admin) return;
 
   const { role, status } = req.body;
@@ -3784,12 +3902,13 @@ app.put('/api/admin/admin-users/:id', (req: Request, res: Response) => {
   if (status) target.status = status;
 
   logAudit(admin, 'UPDATE_ADMIN_ROLE_STATUS', 'admin', target.id, target.email, `Updated role to ${role}, status to ${status}`, prevRole, role, req);
+  saveDb();
   return res.json({ ok: true, admin: target });
 });
 
 // 13. System Health Check
-app.get('/api/admin/system-health', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.get('/api/admin/system-health', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   // Refresh dynamic jitter
@@ -3803,8 +3922,8 @@ app.get('/api/admin/system-health', (req: Request, res: Response) => {
 });
 
 // 14. Global Admin Search
-app.get('/api/admin/search', (req: Request, res: Response) => {
-  const admin = requireAdmin(req, res);
+app.get('/api/admin/search', async (req: Request, res: Response) => {
+  const admin = await requireAdmin(req, res);
   if (!admin) return;
 
   const query = ((req.query.q as string) || '').toLowerCase().trim();

@@ -63,11 +63,16 @@ function buildProfileFromSupabaseUser(sbUser: any): UserProfile {
 
 const LOCAL_PROJECTS_KEY = 'web2app_local_projects';
 const LOCAL_BUILDS_KEY = 'web2app_local_builds';
-const DELETED_PROJECTS_KEY = 'web2app_deleted_projects';
+const DELETED_PROJECTS_KEY_PREFIX = 'web2app_deleted_projects';
 
-function loadDeletedProjectIds(): Set<string> {
+function deletedProjectsKeyForUser(email?: string | null): string {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  return cleanEmail ? `${DELETED_PROJECTS_KEY_PREFIX}_${cleanEmail}` : DELETED_PROJECTS_KEY_PREFIX;
+}
+
+function loadDeletedProjectIds(email?: string | null): Set<string> {
   try {
-    const raw = localStorage.getItem(DELETED_PROJECTS_KEY);
+    const raw = localStorage.getItem(deletedProjectsKeyForUser(email));
     if (!raw) return new Set();
     const parsed = JSON.parse(raw);
     return new Set(Array.isArray(parsed) ? parsed.map(String) : []);
@@ -76,21 +81,23 @@ function loadDeletedProjectIds(): Set<string> {
   }
 }
 
-function markProjectDeleted(id: string) {
+function markProjectDeleted(id: string, email?: string | null) {
   try {
-    const set = loadDeletedProjectIds();
+    const key = deletedProjectsKeyForUser(email);
+    const set = loadDeletedProjectIds(email);
     set.add(id);
-    localStorage.setItem(DELETED_PROJECTS_KEY, JSON.stringify(Array.from(set).slice(-200)));
+    localStorage.setItem(key, JSON.stringify(Array.from(set).slice(-200)));
   } catch {
     // ignore
   }
 }
 
-function clearProjectDeleted(id: string) {
+function clearProjectDeleted(id: string, email?: string | null) {
   try {
-    const set = loadDeletedProjectIds();
+    const key = deletedProjectsKeyForUser(email);
+    const set = loadDeletedProjectIds(email);
     if (set.delete(id)) {
-      localStorage.setItem(DELETED_PROJECTS_KEY, JSON.stringify(Array.from(set)));
+      localStorage.setItem(key, JSON.stringify(Array.from(set)));
     }
   } catch {
     // ignore
@@ -102,15 +109,53 @@ function userMatchesRecord(
   record?: { userId?: string; userEmail?: string } | null
 ): boolean {
   if (!record || !user) return false;
-  if (user.role === 'admin' || user.role === 'super_admin') return true;
   const uEmail = (user.email || '').trim().toLowerCase();
   const rEmail = (record.userEmail || '').trim().toLowerCase();
   if (uEmail && rEmail) {
     return uEmail === rEmail;
   }
-  if (record.userId === user.id) return true;
-  if (!rEmail && record.userId === 'usr_local') return true;
-  return false;
+  return Boolean(record.userId && record.userId === user.id);
+}
+
+async function ensureSupabaseSessionMatchesUser(expectedEmail?: string | null): Promise<void> {
+  const targetEmail = String(expectedEmail || '').trim().toLowerCase();
+  if (!targetEmail) return;
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    const sbEmail = String(session?.user?.email || '').trim().toLowerCase();
+    if (sbEmail && sbEmail !== targetEmail) {
+      await supabase.auth.signOut({ scope: 'local' });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function stripInternalProjectFields(project: AppProject): AppProject {
+  if (!project || typeof project !== 'object') return project;
+  const copy: any = { ...project };
+  delete copy._pendingBackendSync;
+  return copy as AppProject;
+}
+
+function isAbortError(err: any): boolean {
+  return Boolean(err?.name === 'AbortError' || String(err?.message || '').toLowerCase().includes('aborted'));
+}
+
+function isActualNetworkError(err: any): boolean {
+  if (!err?.message) return true;
+  if (isAbortError(err)) return false;
+  const msg = String(err.message);
+  return (
+    msg.includes('Failed to fetch') ||
+    msg.includes('NetworkError') ||
+    msg.includes('Load failed') ||
+    msg.includes('HTTP 404') ||
+    msg.includes('HTTP 405') ||
+    msg.includes('HTTP 502') ||
+    msg.includes('HTTP 503') ||
+    msg.includes('HTTP 504')
+  );
 }
 
 function mergeProjectsList(lists: AppProject[][], deletedIds: Set<string>): AppProject[] {
@@ -567,6 +612,7 @@ export const api = {
     }
     if (data.user) {
       setCachedUser(data.user);
+      await ensureSupabaseSessionMatchesUser(data.user.email);
     }
     return data;
   },
@@ -702,13 +748,7 @@ export const api = {
       }
     }
 
-    // If Supabase returned a valid authenticated user & session token, sync/return immediately
-    if (supabaseUser && supabaseToken) {
-      const syncData = await this.syncSupabaseUser(supabaseUser, supabaseToken);
-      return { token: syncData.token, user: syncData.user };
-    }
-
-    // 2. Try backend login endpoint (handles local accounts, admin passwords, legacy accounts)
+    // 2. Authenticate with Express backend (always authoritative, syncs password hash & canonical account)
     try {
       const res = await fetch(apiUrl('/api/auth/login'), {
         method: 'POST',
@@ -730,6 +770,7 @@ export const api = {
         }
         if (data.user) {
           setCachedUser(data.user);
+          await ensureSupabaseSessionMatchesUser(data.user.email);
         }
         return data;
       }
@@ -754,15 +795,15 @@ export const api = {
       }
     } catch (err: any) {
       if (err?.requiresVerification) throw err;
-      const isNetworkOrStaticError =
-        !err?.message ||
-        err.message.includes('Failed to fetch') ||
-        err.message.includes('NetworkError') ||
-        err.message.includes('Load failed') ||
-        err.message.includes('HTTP 404');
-      if (!isNetworkOrStaticError) {
+      if (!isActualNetworkError(err)) {
         throw err;
       }
+    }
+
+    // Static host fallback when Express backend is unavailable and Supabase succeeded
+    if (supabaseUser && supabaseToken) {
+      const syncData = await this.syncSupabaseUser(supabaseUser, supabaseToken);
+      return { token: syncData.token, user: syncData.user };
     }
 
     // 3. Static host fallback (e.g., www.web2app.site on Netlify without Express /api/* backend)
@@ -852,6 +893,7 @@ export const api = {
         }
         if (data.user) {
           setCachedUser(data.user);
+          await ensureSupabaseSessionMatchesUser(data.user.email);
           try {
             await supabase.from('profiles').upsert([
               {
@@ -975,6 +1017,7 @@ export const api = {
         }
         if (data.user) {
           setCachedUser(data.user);
+          await ensureSupabaseSessionMatchesUser(data.user.email);
         }
         return data;
       }
@@ -1157,7 +1200,10 @@ export const api = {
           'Failed to reset password'
         );
         if (data.token) setStoredToken(data.token);
-        if (data.user) setCachedUser(data.user);
+        if (data.user) {
+          setCachedUser(data.user);
+          await ensureSupabaseSessionMatchesUser(data.user.email);
+        }
         return data;
       }
       const rawText = await res.text();
@@ -1215,6 +1261,7 @@ export const api = {
       if (res.ok && !contentType.includes('text/html')) {
         const data = await parseJsonResponse<{ user: UserProfile }>(res, 'Session expired');
         setCachedUser(data.user);
+        await ensureSupabaseSessionMatchesUser(data.user.email);
         return data.user;
       }
     } catch {
@@ -1244,7 +1291,7 @@ export const api = {
 
   async logout(): Promise<void> {
     try {
-      await supabase.auth.signOut();
+      await supabase.auth.signOut({ scope: 'local' });
     } catch {
       // ignore
     }
@@ -1305,9 +1352,14 @@ export const api = {
   // -------------------------------------------------------------
   async _refreshAuthFromSupabaseIfNeeded(res: Response): Promise<boolean> {
     if (res.status !== 401) return false;
+    const cachedEmail = String(getCachedUser()?.email || '').trim().toLowerCase();
     try {
       const { data: { session } } = await supabase.auth.getSession();
       if (session?.user && session?.access_token) {
+        const sbEmail = String(session.user.email || '').trim().toLowerCase();
+        if (cachedEmail && sbEmail && cachedEmail !== sbEmail) {
+          return false;
+        }
         await this.syncSupabaseUser(session.user, session.access_token);
         return true;
       }
@@ -1319,39 +1371,42 @@ export const api = {
 
   async getProjects(): Promise<AppProject[]> {
     const user = getCachedUser();
-    const deletedIds = loadDeletedProjectIds();
+    if (!user) return [];
+    const deletedIds = loadDeletedProjectIds(user.email);
 
     if (localProjectsCache.length === 0) {
       localProjectsCache = loadLocalProjects();
     }
 
     const userLocalProjects = localProjectsCache.filter(
-      (p) => !deletedIds.has(p.id) && (user ? userMatchesRecord(user, p) : true)
+      (p) => !deletedIds.has(p.id) && userMatchesRecord(user, p)
+    );
+    const pendingOfflineProjects = userLocalProjects.filter(
+      (p: any) => Boolean(p?._pendingBackendSync)
     );
 
     let supabaseProjects: AppProject[] = [];
     let backendProjects: AppProject[] = [];
+    let backendReachable = false;
 
-    // 1. Query Supabase directly (match userId OR userEmail for cross-auth consistency)
+    // 1. Query Supabase directly (strictly filtered to current user)
     try {
       let query = supabase.from('projects').select('*').order('lastModified', { ascending: false });
-      if (user && user.role !== 'admin' && user.role !== 'super_admin') {
-        const cleanEmail = (user.email || '').trim().toLowerCase();
-        if (cleanEmail) {
-          query = query.or(`userId.eq.${user.id},userEmail.eq.${cleanEmail}`);
-        } else {
-          query = query.eq('userId', user.id);
-        }
+      const cleanEmail = (user.email || '').trim().toLowerCase();
+      if (cleanEmail) {
+        query = query.or(`userId.eq.${user.id},userEmail.eq.${cleanEmail}`);
+      } else {
+        query = query.eq('userId', user.id);
       }
       const sbResult = await safeSupabaseSync(query, 3000);
       if (sbResult && !sbResult.error && Array.isArray(sbResult.data)) {
         supabaseProjects = sbResult.data as AppProject[];
       } else if (sbResult?.error && !isTableMissingError(sbResult.error)) {
-        // Retry with simple userId filter in case userEmail column isn't present in schema
-        let fallbackQuery = supabase.from('projects').select('*').order('lastModified', { ascending: false });
-        if (user && user.role !== 'admin' && user.role !== 'super_admin') {
-          fallbackQuery = fallbackQuery.eq('userId', user.id);
-        }
+        let fallbackQuery = supabase
+          .from('projects')
+          .select('*')
+          .eq('userId', user.id)
+          .order('lastModified', { ascending: false });
         const fbRes = await safeSupabaseSync(fallbackQuery, 2500);
         if (fbRes && !fbRes.error && Array.isArray(fbRes.data)) {
           supabaseProjects = fbRes.data as AppProject[];
@@ -1363,7 +1418,7 @@ export const api = {
       console.warn('Supabase query error, falling back to backend API:', err);
     }
 
-    // 2. Query Express backend
+    // 2. Query authoritative Express backend
     try {
       let res = await fetchWithAuth('/api/projects');
       if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
@@ -1373,28 +1428,77 @@ export const api = {
       if (res.ok && !contentType.includes('text/html')) {
         const backendData = await parseJsonResponse<{ projects: AppProject[] }>(res, 'Failed to fetch projects');
         backendProjects = backendData.projects || [];
+        backendReachable = true;
       }
     } catch {
-      // Static host fallback
+      // Static host or offline fallback
     }
 
+    const otherLocalProjects = localProjectsCache.filter((p) => !userMatchesRecord(user, p));
+
+    if (backendReachable) {
+      // Push any genuinely offline pending apps up to Express backend once reachable
+      const remainingPending: AppProject[] = [];
+      for (const pending of pendingOfflineProjects) {
+        try {
+          const payload = stripInternalProjectFields({
+            ...pending,
+            userId: user.id,
+            userEmail: (user.email || pending.userEmail || '').trim().toLowerCase() || undefined,
+          });
+          const pushRes = await fetchWithAuth(
+            '/api/projects',
+            {
+              method: 'POST',
+              body: JSON.stringify(payload),
+            },
+            45000
+          );
+          const pushCt = (pushRes.headers.get('content-type') || '').toLowerCase();
+          if (pushRes.ok && !pushCt.includes('text/html')) {
+            const pushedData = await parseJsonResponse<{ project: AppProject }>(pushRes, 'Sync failed');
+            const syncedProj = stripInternalProjectFields(pushedData.project);
+            backendProjects = [syncedProj, ...backendProjects.filter((p) => p.id !== syncedProj.id)];
+            continue;
+          }
+          if (isBackendUnavailable(pushRes)) {
+            remainingPending.push(pending);
+          }
+        } catch (err: any) {
+          if (isActualNetworkError(err)) {
+            remainingPending.push(pending);
+          }
+        }
+      }
+
+      const authoritativeUserProjects = mergeProjectsList(
+        [backendProjects, remainingPending],
+        deletedIds
+      );
+      localProjectsCache = [...authoritativeUserProjects, ...otherLocalProjects];
+      persistLocalProjects(localProjectsCache);
+
+      const cleanReturn = authoritativeUserProjects.map(stripInternalProjectFields);
+      if (cleanReturn.length > 0) {
+        safeSupabaseSync(supabase.from('projects').upsert(cleanReturn), 2500).catch(() => {});
+      }
+      return cleanReturn;
+    }
+
+    // Offline / static host fallback (backend unreachable)
     const mergedUserProjects = mergeProjectsList(
-      [backendProjects, supabaseProjects, userLocalProjects],
+      [supabaseProjects, userLocalProjects],
       deletedIds
     );
-
-    // Keep projects belonging to other local accounts untouched in storage while updating this user's records
-    const otherLocalProjects = localProjectsCache.filter(
-      (p) => !deletedIds.has(p.id) && user && !userMatchesRecord(user, p)
-    );
-    localProjectsCache = mergeProjectsList([mergedUserProjects, otherLocalProjects], deletedIds);
+    localProjectsCache = [...mergedUserProjects, ...otherLocalProjects];
     persistLocalProjects(localProjectsCache);
 
-    if (mergedUserProjects.length > 0) {
-      safeSupabaseSync(supabase.from('projects').upsert(mergedUserProjects), 2500).catch(() => {});
+    const cleanReturn = mergedUserProjects.map(stripInternalProjectFields);
+    if (cleanReturn.length > 0) {
+      safeSupabaseSync(supabase.from('projects').upsert(cleanReturn), 2500).catch(() => {});
     }
 
-    return mergedUserProjects;
+    return cleanReturn;
   },
 
   async getProject(id: string): Promise<AppProject> {
@@ -1443,7 +1547,7 @@ export const api = {
     }
 
     const resolvedEmail = (project.userEmail || user?.email || '').trim().toLowerCase() || undefined;
-    const cleanProjectPayload: Partial<AppProject> = {
+    const cleanProjectPayload: Partial<AppProject> = stripInternalProjectFields({
       ...project,
       appName: appName || 'Web2App Application',
       websiteUrl: websiteUrl || 'https://web2app.site',
@@ -1453,28 +1557,36 @@ export const api = {
           : user?.id,
       userEmail: resolvedEmail,
       status: project.status && project.status !== 'draft' ? project.status : 'ready',
-    };
+    } as AppProject);
 
     // 1. Submit to backend API which generates standard packaging configs
     try {
-      let res = await fetchWithAuth('/api/projects', {
-        method: 'POST',
-        body: JSON.stringify(cleanProjectPayload),
-      });
-      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
-        res = await fetchWithAuth('/api/projects', {
+      let res = await fetchWithAuth(
+        '/api/projects',
+        {
           method: 'POST',
           body: JSON.stringify(cleanProjectPayload),
-        });
+        },
+        45000
+      );
+      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+        res = await fetchWithAuth(
+          '/api/projects',
+          {
+            method: 'POST',
+            body: JSON.stringify(cleanProjectPayload),
+          },
+          45000
+        );
       }
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
         const data = await parseJsonResponse<{ project: AppProject }>(res, 'Failed to create project');
-        const created: AppProject = {
+        const created: AppProject = stripInternalProjectFields({
           ...data.project,
           userEmail: data.project.userEmail || resolvedEmail,
-        };
-        clearProjectDeleted(created.id);
+        });
+        clearProjectDeleted(created.id, user?.email);
         localProjectsCache = [created, ...localProjectsCache.filter((p) => p.id !== created.id)];
         persistLocalProjects(localProjectsCache);
 
@@ -1496,18 +1608,13 @@ export const api = {
         }
       }
     } catch (err: any) {
-      const isNetworkOrStaticError =
-        !err?.message ||
-        err?.name === 'AbortError' ||
-        err.message.includes('aborted') ||
-        err.message.includes('Failed to fetch') ||
-        err.message.includes('NetworkError') ||
-        err.message.includes('Load failed') ||
-        err instanceof SyntaxError;
-      if (!isNetworkOrStaticError) throw err;
+      if (isAbortError(err)) {
+        throw new Error('Saving your app to the server timed out. Please try again.');
+      }
+      if (!isActualNetworkError(err) && !(err instanceof SyntaxError)) throw err;
     }
 
-    // Static Netlify fallback: assemble full AppProject and sync to Supabase + localStorage cache
+    // Static Netlify fallback: assemble full AppProject and sync to Supabase + pending localStorage cache
     const now = new Date().toISOString();
     const resolvedUserId =
       project.userId && project.userId !== 'draft' && project.userId !== 'anonymous'
@@ -1579,8 +1686,9 @@ export const api = {
       lastModified: now,
     };
 
-    clearProjectDeleted(created.id);
-    localProjectsCache = [created, ...localProjectsCache.filter((p) => p.id !== created.id)];
+    clearProjectDeleted(created.id, user?.email);
+    const pendingLocal: any = { ...created, _pendingBackendSync: true };
+    localProjectsCache = [pendingLocal, ...localProjectsCache.filter((p) => p.id !== created.id)];
     persistLocalProjects(localProjectsCache);
     await safeSupabaseSync(supabase.from('projects').upsert([created]), 1500);
     return created;
@@ -1591,34 +1699,42 @@ export const api = {
     const now = new Date().toISOString();
     const existingLocal = localProjectsCache.find((p) => p.id === id);
 
-    const normalizedUpdates: Partial<AppProject> = {
+    const normalizedUpdates: Partial<AppProject> = stripInternalProjectFields({
       ...updates,
       websiteUrl: updates.websiteUrl ? normalizeWebsiteUrlInput(updates.websiteUrl) : undefined,
       userEmail: (updates.userEmail || existingLocal?.userEmail || user?.email || '').trim().toLowerCase() || undefined,
-    };
+    } as AppProject);
     if (!normalizedUpdates.websiteUrl) {
       delete normalizedUpdates.websiteUrl;
     }
 
     // 1. Update backend API
     try {
-      let res = await fetchWithAuth(`/api/projects/${id}`, {
-        method: 'PUT',
-        body: JSON.stringify(normalizedUpdates),
-      });
-      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
-        res = await fetchWithAuth(`/api/projects/${id}`, {
+      let res = await fetchWithAuth(
+        `/api/projects/${id}`,
+        {
           method: 'PUT',
           body: JSON.stringify(normalizedUpdates),
-        });
+        },
+        45000
+      );
+      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+        res = await fetchWithAuth(
+          `/api/projects/${id}`,
+          {
+            method: 'PUT',
+            body: JSON.stringify(normalizedUpdates),
+          },
+          45000
+        );
       }
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
         const data = await parseJsonResponse<{ project: AppProject }>(res, 'Failed to update project');
-        const savedProject: AppProject = {
+        const savedProject: AppProject = stripInternalProjectFields({
           ...data.project,
           userEmail: data.project.userEmail || normalizedUpdates.userEmail,
-        };
+        });
         localProjectsCache = [
           savedProject,
           ...localProjectsCache.filter((p) => p.id !== id),
@@ -1640,19 +1756,14 @@ export const api = {
         }
       }
     } catch (err: any) {
-      const isNetworkOrStaticError =
-        !err?.message ||
-        err?.name === 'AbortError' ||
-        err.message.includes('aborted') ||
-        err.message.includes('Failed to fetch') ||
-        err.message.includes('NetworkError') ||
-        err.message.includes('Load failed') ||
-        err instanceof SyntaxError;
-      if (!isNetworkOrStaticError) throw err;
+      if (isAbortError(err)) {
+        throw new Error('Updating your app on the server timed out. Please try again.');
+      }
+      if (!isActualNetworkError(err) && !(err instanceof SyntaxError)) throw err;
     }
 
     const existing = existingLocal || (await this.getProject(id));
-    const merged: AppProject = {
+    const merged: AppProject = stripInternalProjectFields({
       ...existing,
       ...normalizedUpdates,
       id: existing.id,
@@ -1669,15 +1780,17 @@ export const api = {
         bundleId: normalizedUpdates.iosConfig?.bundleId || existing.iosConfig?.bundleId || 'com.web2app.app',
       },
       lastModified: now,
-    };
-    localProjectsCache = [merged, ...localProjectsCache.filter((p) => p.id !== id)];
+    });
+    const pendingLocal: any = { ...merged, _pendingBackendSync: true };
+    localProjectsCache = [pendingLocal, ...localProjectsCache.filter((p) => p.id !== id)];
     persistLocalProjects(localProjectsCache);
     await safeSupabaseSync(supabase.from('projects').upsert([merged]), 1500);
     return merged;
   },
 
   async deleteProject(id: string): Promise<void> {
-    markProjectDeleted(id);
+    const user = getCachedUser();
+    markProjectDeleted(id, user?.email);
     localProjectsCache = localProjectsCache.filter((p) => p.id !== id);
     persistLocalProjects(localProjectsCache);
     // 1. Delete from Supabase
@@ -1704,15 +1817,10 @@ export const api = {
         throw new Error(parsed.error || parsed.message || 'Failed to delete project');
       }
     } catch (err: any) {
-      const isNetworkOrStaticError =
-        !err?.message ||
-        err?.name === 'AbortError' ||
-        err.message.includes('aborted') ||
-        err.message.includes('Failed to fetch') ||
-        err.message.includes('NetworkError') ||
-        err.message.includes('Load failed') ||
-        err instanceof SyntaxError;
-      if (!isNetworkOrStaticError) throw err;
+      if (isAbortError(err)) {
+        throw new Error('Deleting the app timed out. Please refresh and verify.');
+      }
+      if (!isActualNetworkError(err) && !(err instanceof SyntaxError)) throw err;
     }
   },
 
@@ -1730,8 +1838,8 @@ export const api = {
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
         const data = await parseJsonResponse<{ project: AppProject }>(res, 'Failed to duplicate project');
-        const dup = data.project;
-        clearProjectDeleted(dup.id);
+        const dup = stripInternalProjectFields(data.project);
+        clearProjectDeleted(dup.id, user?.email);
         localProjectsCache = [dup, ...localProjectsCache];
         persistLocalProjects(localProjectsCache);
 
@@ -1739,8 +1847,23 @@ export const api = {
 
         return dup;
       }
-    } catch {
-      // Fall through to local duplication
+      const rawText = await res.text();
+      if (!isBackendUnavailable(res, rawText)) {
+        try {
+          const parsed = JSON.parse(rawText);
+          throw new Error(parsed.error || parsed.message || 'Failed to duplicate project');
+        } catch (parseErr: any) {
+          if (parseErr instanceof SyntaxError) {
+            throw new Error(`Failed to duplicate project (HTTP ${res.status})`);
+          }
+          throw parseErr;
+        }
+      }
+    } catch (err: any) {
+      if (isAbortError(err)) {
+        throw new Error('Duplicating app timed out. Please try again.');
+      }
+      if (!isActualNetworkError(err) && !(err instanceof SyntaxError)) throw err;
     }
 
     const source = await this.getProject(id);
@@ -1755,8 +1878,9 @@ export const api = {
       lastModified: now,
       lastBuildId: undefined,
     };
-    clearProjectDeleted(copy.id);
-    localProjectsCache = [copy, ...localProjectsCache];
+    clearProjectDeleted(copy.id, user?.email);
+    const pendingCopy: any = { ...copy, _pendingBackendSync: true };
+    localProjectsCache = [pendingCopy, ...localProjectsCache];
     persistLocalProjects(localProjectsCache);
     safeSupabaseSync(supabase.from('projects').upsert([copy]), 2500).catch(() => {});
     return copy;
@@ -1882,15 +2006,23 @@ export const api = {
 
     // 1. Try Express backend transfer endpoint
     try {
-      let res = await fetchWithAuth(`/api/projects/${projectId}/transfer`, {
-        method: 'POST',
-        body: JSON.stringify({ targetEmail: cleanTargetEmail }),
-      });
-      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
-        res = await fetchWithAuth(`/api/projects/${projectId}/transfer`, {
+      let res = await fetchWithAuth(
+        `/api/projects/${projectId}/transfer`,
+        {
           method: 'POST',
           body: JSON.stringify({ targetEmail: cleanTargetEmail }),
-        });
+        },
+        45000
+      );
+      if (res.status === 401 && (await this._refreshAuthFromSupabaseIfNeeded(res))) {
+        res = await fetchWithAuth(
+          `/api/projects/${projectId}/transfer`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ targetEmail: cleanTargetEmail }),
+          },
+          45000
+        );
       }
       const contentType = (res.headers.get('content-type') || '').toLowerCase();
       if (res.ok && !contentType.includes('text/html')) {
@@ -1916,15 +2048,10 @@ export const api = {
         }
       }
     } catch (err: any) {
-      const isNetworkOrStaticError =
-        !err?.message ||
-        err?.name === 'AbortError' ||
-        err.message.includes('aborted') ||
-        err.message.includes('Failed to fetch') ||
-        err.message.includes('NetworkError') ||
-        err.message.includes('Load failed') ||
-        err instanceof SyntaxError;
-      if (!isNetworkOrStaticError) throw err;
+      if (isAbortError(err)) {
+        throw new Error('Ownership transfer request timed out. Please refresh and verify.');
+      }
+      if (!isActualNetworkError(err) && !(err instanceof SyntaxError)) throw err;
     }
 
     // 2. Static host fallback
@@ -1977,23 +2104,23 @@ export const api = {
   // -------------------------------------------------------------
   async getBuilds(projectId?: string): Promise<BuildJob[]> {
     const user = getCachedUser();
+    if (!user) return [];
     if (localBuildsCache.length === 0) {
       localBuildsCache = loadLocalBuilds();
     }
 
-    const userLocalBuilds = localBuildsCache.filter((b) =>
-      user ? userMatchesRecord(user, b) : true
-    );
+    const userLocalBuilds = localBuildsCache.filter((b) => userMatchesRecord(user, b));
 
     let supabaseBuilds: BuildJob[] = [];
     let backendBuilds: BuildJob[] = [];
+    let backendReachable = false;
 
-    // 1. Query Supabase builds table
+    // 1. Query Supabase builds table (strictly filtered to current user)
     try {
       let query = supabase.from('builds').select('*').order('startedAt', { ascending: false });
       if (projectId) {
         query = query.eq('projectId', projectId);
-      } else if (user && user.role !== 'admin' && user.role !== 'super_admin') {
+      } else {
         const cleanEmail = (user.email || '').trim().toLowerCase();
         if (cleanEmail) {
           query = query.or(`userId.eq.${user.id},userEmail.eq.${cleanEmail}`);
@@ -2009,7 +2136,7 @@ export const api = {
       console.warn('Supabase builds query notice:', err);
     }
 
-    // 2. Query backend builds
+    // 2. Query authoritative backend builds
     try {
       const url = projectId ? `/api/builds?projectId=${encodeURIComponent(projectId)}` : '/api/builds';
       let res = await fetchWithAuth(url);
@@ -2020,13 +2147,30 @@ export const api = {
       if (res.ok && !contentType.includes('text/html')) {
         const data = await parseJsonResponse<{ builds: BuildJob[] }>(res, 'Failed to fetch builds');
         backendBuilds = data.builds || [];
+        backendReachable = true;
       }
     } catch {
       // ignore on static host
     }
 
-    const mergedUserBuilds = mergeBuildsList([backendBuilds, supabaseBuilds, userLocalBuilds]);
-    const otherLocalBuilds = localBuildsCache.filter((b) => user && !userMatchesRecord(user, b));
+    const otherLocalBuilds = localBuildsCache.filter((b) => !userMatchesRecord(user, b));
+
+    if (backendReachable) {
+      if (!projectId) {
+        localBuildsCache = mergeBuildsList([backendBuilds, otherLocalBuilds]);
+        persistLocalBuilds(localBuildsCache);
+      } else {
+        const userOtherProjectBuilds = userLocalBuilds.filter((b) => b.projectId !== projectId);
+        localBuildsCache = mergeBuildsList([backendBuilds, userOtherProjectBuilds, otherLocalBuilds]);
+        persistLocalBuilds(localBuildsCache);
+      }
+      if (backendBuilds.length > 0) {
+        safeSupabaseSync(supabase.from('builds').upsert(backendBuilds), 2500).catch(() => {});
+      }
+      return projectId ? backendBuilds.filter((b) => b.projectId === projectId) : backendBuilds;
+    }
+
+    const mergedUserBuilds = mergeBuildsList([supabaseBuilds, userLocalBuilds]);
     localBuildsCache = mergeBuildsList([mergedUserBuilds, otherLocalBuilds]);
     persistLocalBuilds(localBuildsCache);
 
@@ -2104,15 +2248,10 @@ export const api = {
         }
       }
     } catch (err: any) {
-      const isNetworkOrStaticError =
-        !err?.message ||
-        err?.name === 'AbortError' ||
-        err.message.includes('aborted') ||
-        err.message.includes('Failed to fetch') ||
-        err.message.includes('NetworkError') ||
-        err.message.includes('Load failed') ||
-        err instanceof SyntaxError;
-      if (!isNetworkOrStaticError) throw err;
+      if (isAbortError(err)) {
+        throw new Error('Starting build job timed out. Please try again.');
+      }
+      if (!isActualNetworkError(err) && !(err instanceof SyntaxError)) throw err;
     }
 
     // Static Netlify fallback: create completed build record with artifacts compatible with packageDownloader
@@ -2756,5 +2895,9 @@ export const api = {
     });
     const data = await parseJsonResponse<{ report: any }>(res, 'Failed to inspect APK');
     return data.report;
+  },
+
+  getCachedUser(): UserProfile | null {
+    return getCachedUser();
   },
 };
