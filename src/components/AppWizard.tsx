@@ -2287,7 +2287,6 @@ export const AppWizard: React.FC<AppWizardProps> = ({
                       (project.status === 'ready' || project.status === 'build_successful')
                   )
                 }
-                onClose={() => setShowInlinePreview(false)}
               />
             </div>
           </div>

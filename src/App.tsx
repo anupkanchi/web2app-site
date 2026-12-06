@@ -830,7 +830,6 @@ export default function App() {
                 allowQr={canAllowQr}
                 defaultShowQr={false}
                 allowAppDownloadQr={canAllowQr && Boolean(currentUser)}
-                onClose={closePreviewModal}
               />
             </div>
           </div>
